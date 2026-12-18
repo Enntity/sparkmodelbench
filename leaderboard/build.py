@@ -365,6 +365,7 @@ def load_and_validate_run(run_dir: Path):
                                 "native", "lossy", "incomplete", "quality_passed_override", "quality_passed_tasks")):
         errors.append(f"{run_dir.name}: direct badge and task-count overrides are not allowed")
     try:
+        clock = policy.gpu_clock_metadata(entry, result["appliance"])
         flags = policy.precision_flags(entry.get("precision"))
         policy.check_precision_evidence(entry, result["appliance"])
         policy.validate_nll(result["lanes"].get("fidelity"), run_dir / "fidelity.json")
@@ -637,6 +638,7 @@ def load_and_validate_run(run_dir: Path):
         "engine_tag": entry.get("engine_tag", ""),
         "hardware_short": entry["hardware_short"],
         "hardware_group": entry["hardware_group"],
+        **clock,
         "tp_tier": entry.get("tp_tier", "tp1-128gb"),
         "tp_tier_label": entry.get("tp_tier_label", "TP=1 · 128 GB Class"),
         "min_memory_gb": entry.get("min_memory_gb", 64),

@@ -512,6 +512,56 @@ class PrecisionPolicyTest(unittest.TestCase):
                 _, errors = lb.load_and_validate_run(path)
                 self.assertTrue(any('fixed_temperature' in error for error in errors))
 
+    def test_gpu_clock_disclosure(self):
+        from leaderboard.policy import gpu_clock_metadata
+
+        capped = {"gpu_clock_capped": True, "gpu_clock_limit_mhz": 2200}
+        stock = {"gpu_clock_capped": False}
+        self.assertEqual(gpu_clock_metadata({}, {}), {})
+        self.assertEqual(gpu_clock_metadata(stock, {}), stock)
+        self.assertEqual(gpu_clock_metadata({}, stock), stock)
+        self.assertEqual(gpu_clock_metadata({}, {"gpu_clock_limit_mhz": 2200}), capped)
+        self.assertEqual(gpu_clock_metadata(capped, {}), capped)
+        self.assertEqual(gpu_clock_metadata(capped, capped), capped)
+        for bad in (True, 0, -5, 2200.5, "2200", None):
+            with self.assertRaisesRegex(ValueError, "gpu_clock_limit_mhz"):
+                gpu_clock_metadata({}, {"gpu_clock_limit_mhz": bad})
+        for bad in (1, 0, None, "false"):
+            with self.assertRaisesRegex(ValueError, "gpu_clock_capped"):
+                gpu_clock_metadata({"gpu_clock_capped": bad}, {})
+        for entry, appliance in (
+            ({"gpu_clock_capped": True}, {}),
+            (stock, {"gpu_clock_limit_mhz": 2200}),
+            (capped, stock),
+            (capped, {"gpu_clock_limit_mhz": 2000}),
+        ):
+            with self.assertRaises(ValueError):
+                gpu_clock_metadata(entry, appliance)
+
+    def test_gpu_clock_does_not_change_metrics_or_scores(self):
+        from leaderboard import build as lb
+        import shutil
+
+        source = lb.RUNS_DIR / "glm-kindlingai-gr8-v120"
+        original, errors = lb.load_and_validate_run(source)
+        self.assertEqual(errors, [])
+        self.assertNotIn("gpu_clock_capped", original)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / source.name
+            shutil.copytree(source, path)
+            entry = path / "entry.json"
+            meta = json.loads(entry.read_text())
+            for clock in ({"gpu_clock_capped": False},
+                          {"gpu_clock_capped": True, "gpu_clock_limit_mhz": 1900}):
+                entry.write_text(json.dumps({**meta, **clock}))
+                run, errors = lb.load_and_validate_run(path)
+                self.assertEqual(errors, [])
+                for key, value in clock.items():
+                    self.assertEqual(run[key], value)
+                self.assertEqual(run["metrics"], original["metrics"])
+                self.assertEqual(lb.compute_composite(run["metrics"]),
+                                 lb.compute_composite(original["metrics"]))
+
     def test_c4_transport_errors_do_not_set_the_speed_reference(self):
         from leaderboard import build as lb
         import shutil

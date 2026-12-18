@@ -21,6 +21,29 @@ FULL_KV = {"bf16", "fp16", "exact"}
 REDUCED_KV = {"bf12", "fp8", "int8", "int4", "nvfp4", "other-reduced"}
 
 
+def gpu_clock_metadata(entry, appliance):
+    """Read a disclosed frequency ceiling. Missing data leaves clock policy unknown."""
+    clock = {}
+    for source in (appliance, entry):
+        for key in ("gpu_clock_capped", "gpu_clock_limit_mhz"):
+            if key not in source:
+                continue
+            value = source[key]
+            if key == "gpu_clock_capped" and type(value) is not bool:
+                raise ValueError("gpu_clock_capped must be a boolean")
+            if key == "gpu_clock_limit_mhz" and (type(value) is not int or value <= 0):
+                raise ValueError("gpu_clock_limit_mhz must be a positive integer")
+            if key in clock and clock[key] != value:
+                raise ValueError(f"{key} contradicts the receipt")
+            clock[key] = value
+    if "gpu_clock_limit_mhz" in clock:
+        if not clock.setdefault("gpu_clock_capped", True):
+            raise ValueError("uncapped GPU cannot have a gpu_clock_limit_mhz")
+    elif clock.get("gpu_clock_capped"):
+        raise ValueError("capped GPU requires gpu_clock_limit_mhz")
+    return clock
+
+
 def precision_flags(precision):
     """Original-model and cache filters are separate from serving badges."""
     if not isinstance(precision, dict) or set(precision) != {"target", "kv"}:

@@ -48,7 +48,7 @@ Open `CARD.md` for the combined report. The original RigMark card, JSON and per-
 
 ## Public leaderboard
 
-Enntity's DGX Spark house protocol uses a **2,200 MHz GPU ceiling**. We label the clock policy on each new house result. [Six NemoChonk Nano recipes on one DGX Spark](docs/nemochonk-nano-dgx-spark-20261218.md) compares runs at that ceiling with earlier uncapped measurements. Public SparkIndex uses measured performance without a clock-rate multiplier.
+Enntity's DGX Spark house protocol uses a **2,200 MHz GPU ceiling**. New house runs use this cap by default. The leaderboard shows the reported GPU clock policy beside the hardware. [Six NemoChonk Nano recipes on one DGX Spark](docs/nemochonk-nano-dgx-spark-20261218.md) compares runs at that ceiling with earlier uncapped measurements. Public SparkIndex uses measured performance without a clock-rate multiplier.
 
 The interactive leaderboard at [enntity.github.io/sparkmodelbench](https://enntity.github.io/sparkmodelbench/) is built from unedited `result.json` bundles under `leaderboard/runs/`. To submit a run, add `leaderboard/runs/<slug>/` with [precision metadata](#submitting-and-reviewing-precision) in `entry.json` and `result.json` (plus optional `concurrency.json`), run `python3 leaderboard/build.py --check`, and open a pull request.
 
@@ -76,6 +76,12 @@ The [Qwen3.8-Flash-Next runs](https://enntity.github.io/sparkmodelbench/?model=Q
 ### Sampling overrides
 
 The harness requests temperature 0 for decode and two-hop retrieval. If the server overrides zero with a fixed positive temperature, set `fixed_temperature` in `entry.json` to the effective numeric value and document the behavior in the notes. Preserve the original request and results. The run stays in the main ranking with the usual scoring rules. Its **Temp** badge shows the effective value. The **Sampling** options in **All badges** let readers include or exclude disclosed overrides. “No override reported” does not verify that the server honored zero.
+
+### GPU clock metadata
+
+For a capped run, set `"gpu_clock_capped": true` and `"gpu_clock_limit_mhz": 2200` in the appliance metadata, replacing 2200 with the configured ceiling in MHz. Report the configured limit even if the sampled clock peaked lower. A positive integer limit alone also identifies a capped run. For stock boost without a user cap, set `"gpu_clock_capped": false` and omit the limit. Omit both fields when the policy is unknown.
+
+You can supply these fields in `entry.json` for an existing receipt. They must agree with any values in the original appliance. Keep engine names and hardware groups free of clock settings. Search for `capped`, `uncapped` or a frequency such as `2200`. Clock metadata has no effect on scores, ranking or package history.
 
 ### Submitting and reviewing precision
 

@@ -352,6 +352,17 @@
     return run.hardware_group.replace(/^\d+\s*[×x]\s*/i, "");
   }
 
+  function gpuClock(run) {
+    if (run.gpu_clock_capped === false) return "Uncapped";
+    if (run.gpu_clock_limit_mhz) return `${fmtInt(run.gpu_clock_limit_mhz)} MHz cap`;
+    return "";
+  }
+
+  function clockDetail(run) {
+    const clock = gpuClock(run);
+    return clock ? ` · ${clock}` : "";
+  }
+
   function hardwareOptions() {
     return [...new Set(state.data.runs.map(hardwareName))].sort();
   }
@@ -626,7 +637,7 @@
       }
       if (kind === "history") {
         for (const other of packageHistoryFor(run)) {
-          if (other.id !== run.id) link("?run=" + encodeURIComponent(other.id), `${other.engine_display} · ${other.date}`);
+          if (other.id !== run.id) link("?run=" + encodeURIComponent(other.id), `${other.engine_display} · ${other.date}${clockDetail(other)}`);
         }
       }
     }
@@ -732,6 +743,9 @@
       } else if (filter === "yellow" || filter === "red") {
         if (r.badges.lossy !== filter) return false;
       } else if (filter !== "all" && !r.badges[filter] && !r.precision_flags.includes(filter)) return false;
+      if (q === "capped" || q === "uncapped") {
+        return r.gpu_clock_capped === (q === "capped");
+      }
       if (q) {
         const hay = [
           r.model_family,
@@ -743,6 +757,8 @@
           r.precision_detail,
           r.precision.kv,
           r.hardware_short,
+          gpuClock(r),
+          gpuClock(r).replaceAll(",", ""),
           r.memory_range,
           r.appliance?.drafter || "",
         ]
@@ -995,7 +1011,7 @@
                 ${r.engine_vendor === "Enntity" ? pill(r, "vendor", "Enntity", "badge badge-enntity") : ""}
               </div>
               <div class="model-sub">
-                <span class="run-precision"><span class="hardware-name">${esc(hardwareName(r))}</span> · ${esc(r.precision_short)}${r.context_limit ? ` · <span>${fmtCtx(r.context_limit)}</span>` : ""}</span>
+                <span class="run-precision"><span class="hardware-name">${esc(hardwareName(r))}</span>${gpuClock(r) ? ` · <span class="gpu-clock">${esc(gpuClock(r))}</span>` : ""} · ${esc(r.precision_short)}${r.context_limit ? ` · <span>${fmtCtx(r.context_limit)}</span>` : ""}</span>
                 ${gateHtml}
                 ${coldHtml}
                 ${histTag}
@@ -1339,7 +1355,7 @@
             ? `<br><span style='color:var(--text-muted)'>Wall ${fmt(sub.c4_wall, 1)}/17 · Complete ${fmt(sub.c4_complete, 1)}/3</span>`
             : `<br><span style='color:var(--text-muted)'>Wall ${fmt(sub.c4_wall, 1)}/14 · Gap ${fmt(sub.c4_gap, 1)}/3 · Complete ${fmt(sub.c4_complete, 1)}/3</span>`;
         }
-        const tip = `<strong>${esc(r.engine_display)}</strong>${badgeLabel(r) ? " · " + esc(badgeLabel(r)) : ""}<br>${p.label}: <span class='mono'>${fmt(val, 1)} / ${p.max}</span>${detail}<br>Total SparkIndex: <span class='mono'>${fmt(r.composite.total, 1)}</span>`;
+        const tip = `<strong>${esc(r.engine_display)}</strong>${esc(clockDetail(r))}${badgeLabel(r) ? " · " + esc(badgeLabel(r)) : ""}<br>${p.label}: <span class='mono'>${fmt(val, 1)} / ${p.max}</span>${detail}<br>Total SparkIndex: <span class='mono'>${fmt(r.composite.total, 1)}</span>`;
         svg += `<rect class="chart-hit" data-tip="${esc(tip)}" x="${cursorX.toFixed(1)}" y="${y0 + 7}" width="${Math.max(1.5, segW - 1.5).toFixed(1)}" height="16" rx="3" fill="${p.color}" opacity="0.92" />`;
         cursorX += segW;
       });
@@ -1397,7 +1413,7 @@
         if (val == null) return;
         const barY = y0 + 4 + wi * 10;
         const barW = Math.max(2, (val / niceMax) * plotW);
-        svg += `<rect class="chart-hit" data-tip="${esc(`<strong>${r.engine_display}</strong><br>${wl.label}: <span class='mono'>${fmt(val, 2)} tok/s</span>`)}" x="${padL}" y="${barY}" width="${barW}" height="8" rx="3" fill="${wl.color}" opacity="0.92" />`;
+        svg += `<rect class="chart-hit" data-tip="${esc(`<strong>${esc(r.engine_display)}</strong>${esc(clockDetail(r))}<br>${wl.label}: <span class='mono'>${fmt(val, 2)} tok/s</span>`)}" x="${padL}" y="${barY}" width="${barW}" height="8" rx="3" fill="${wl.color}" opacity="0.92" />`;
         if (wi === 1) {
           svg += `<text x="${padL + barW + 6}" y="${barY + 7}" fill="var(--text-muted)" font-size="10" font-family="var(--font-mono)">${fmt(val, 1)}</text>`;
         }
@@ -1454,7 +1470,7 @@
       const d = pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
       svg += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" opacity="0.92" />`;
       pts.forEach((p) => {
-        const tip = `<strong>${esc(r.engine_display)}</strong>${badgeLabel(r) ? " · " + esc(badgeLabel(r)) : ""}<br>${p.label}: <span class='mono'>${fmt(p.v, 1)} ${cfg.unit}</span>`;
+        const tip = `<strong>${esc(r.engine_display)}</strong>${esc(clockDetail(r))}${badgeLabel(r) ? " · " + esc(badgeLabel(r)) : ""}<br>${p.label}: <span class='mono'>${fmt(p.v, 1)} ${cfg.unit}</span>`;
         svg += `<circle class="chart-hit" data-tip="${esc(tip)}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.2" fill="${c}" stroke="var(--bg-elevated-solid)" stroke-width="2" />`;
       });
     });
@@ -1498,7 +1514,7 @@
       const c = colorFor(r);
       const barW = Math.max(4, (wall / niceMax) * plotW);
 
-      const tip = `<strong>${r.engine_display}</strong><br>Median wall: <span class='mono'>${fmt(wall, 2)} s</span><br>Max visible gap: <span class='mono'>${fmt(gap, 2)} s</span>${inc ? "<br><em>Incomplete visible stream</em>" : ""}`;
+      const tip = `<strong>${esc(r.engine_display)}</strong>${esc(clockDetail(r))}<br>Median wall: <span class='mono'>${fmt(wall, 2)} s</span><br>Max visible gap: <span class='mono'>${fmt(gap, 2)} s</span>${inc ? "<br><em>Incomplete visible stream</em>" : ""}`;
       svg += `<text x="${padL - 12}" y="${y0 + 19}" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600">${esc(shortEngineLabel(r))}</text>`;
       svg += `<rect class="chart-hit" data-tip="${esc(tip)}" x="${padL}" y="${y0 + 6}" width="${barW}" height="18" rx="4" fill="${c}" opacity="${inc ? "0.55" : "0.9"}" />`;
       svg += `<text x="${padL + barW + 8}" y="${y0 + 19}" fill="var(--text-muted)" font-size="11" font-family="var(--font-mono)">${fmt(wall, 2)}s${inc ? "*" : ""} <tspan fill="var(--text-dim)">(gap ${fmt(gap, 2)}s)</tspan></text>`;
@@ -1518,7 +1534,7 @@
     state.activeRunId = r.id;
     $("drawerEyebrow").textContent = `${r.tp_tier_label} · ${r.model_family} · ${r.date} · SUITE ${r.suite}`;
     $("drawerTitle").textContent = `${r.engine_display} — ${r.model_display}`;
-    $("drawerSub").textContent = `${r.hardware_short} · ${r.memory_range} · effort=${r.effort}`;
+    $("drawerSub").textContent = `${r.hardware_short}${clockDetail(r)} · ${r.memory_range} · effort=${r.effort}`;
 
     const sections = [];
 
@@ -1602,7 +1618,9 @@
                   : pill(pr, "history", isThis ? "Viewing" : "Historical", `badge ${isThis ? "badge-history" : "badge-archived"}`);
                 return `<tr class="history-row-clickable ${isThis ? "history-row-current" : ""}" data-open-run="${esc(pr.id)}">
                   <td class="mono">${esc(pr.date)}</td>
-                  <td>${esc(pr.engine_display)} ${runBadges(pr)}</td>
+                  <td>${esc(pr.engine_display)} ${runBadges(pr)}
+                    ${gpuClock(pr) ? `<div class="metric-sub">${esc(pr.hardware_short)} · ${esc(gpuClock(pr))}</div>` : ""}
+                  </td>
                   <td class="num mono">${fmt(pr.composite?.total, 1)}</td>
                   <td class="num">${pr.metrics.quality.passed}/${pr.metrics.quality.total}</td>
                   <td class="num">${fmt(pr.metrics.decode.code?.tokens_s, 1)}</td>
@@ -1816,6 +1834,7 @@
 
     const metaFields = [
       ["Hardware", app.hardware],
+      ["GPU clock", gpuClock(r)],
       ["Topology", app.topology],
       ["Model Checkpoint", app.model],
       ["Model Revision", app.model_revision],
@@ -1952,7 +1971,7 @@
     });
 
     try {
-      const res = await fetch("data/leaderboard.json?v=8", { cache: "no-cache" });
+      const res = await fetch("data/leaderboard.json?v=8.1", { cache: "no-cache" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       state.data = await res.json();
       state.data.model_families.sort(naturalOrder.compare);
