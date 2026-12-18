@@ -469,7 +469,8 @@ def load_and_validate_run(run_dir: Path):
                     measured_streams_vis_done += 1
 
     c4_summary = None
-    if c4_rounds:
+    # A transport error times the failed requests, not four streams of generation.
+    if c4_rounds and not (result.get("errors") or {}).get("c4"):
         c4_summary = {
             "median_wall_s": _round(median(measured_walls), 2) if measured_walls else None,
             "max_gap_s": _round(max(measured_gaps), 2) if measured_gaps else None,

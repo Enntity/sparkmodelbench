@@ -48,6 +48,8 @@ Open `CARD.md` for the combined report. The original RigMark card, JSON and per-
 
 ## Public leaderboard
 
+Enntity's DGX Spark house protocol uses a **2,200 MHz GPU ceiling**. We label the clock policy on each new house result. [Six NemoChonk Nano recipes on one DGX Spark](docs/nemochonk-nano-dgx-spark-20261218.md) compares runs at that ceiling with earlier uncapped measurements. Public SparkIndex uses measured performance without a clock-rate multiplier.
+
 The interactive leaderboard at [enntity.github.io/sparkmodelbench](https://enntity.github.io/sparkmodelbench/) is built from unedited `result.json` bundles under `leaderboard/runs/`. To submit a run, add `leaderboard/runs/<slug>/` with [precision metadata](#submitting-and-reviewing-precision) in `entry.json` and `result.json` (plus optional `concurrency.json`), run `python3 leaderboard/build.py --check`, and open a pull request.
 
 Gold, silver and bronze mark SparkIndex places 1, 2 and 3 within each model family and hardware tier. Each package competes with its best run. Equal scores share a place, so a tie for second gives both runs silver and the next run ranks fourth. Sorting, filtering and showing historical runs leave these ranks unchanged. Select a medal for the score breakdown and run receipt.
@@ -97,7 +99,7 @@ Schema 8 exposes `badges.native`, `badges.lossy` (yellow, red or null) and `badg
 
 ## Reading quality and prompt NLL
 
-SparkIndex 2.1 keeps the same workloads and weights. Serving precision never selects a scoring reference, determines C4 behavior or adds a penalty.
+SparkIndex 2.1 keeps the same workloads and weights. Serving precision never selects a scoring reference, determines C4 behavior or adds a penalty. If the runner reports a C4 transport error, the original receipt retains the failure. The failed requests earn no C4 points and cannot set the speed reference.
 
 - **Task outcomes and gates, 25 points.** RigMark Quality artefact checks count for 20 points across 12 tasks. Decode completion gates count for 5. Conversation finish is reported separately. A single run gives one outcome per task.
 - **Retrieval, 12 points.** The seeded two-hop queries test exact answers. Multiply the pass fraction by 12 and by the depth-coverage factor `0.85 + 0.15 × fraction of depths run`.

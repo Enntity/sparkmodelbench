@@ -512,6 +512,32 @@ class PrecisionPolicyTest(unittest.TestCase):
                 _, errors = lb.load_and_validate_run(path)
                 self.assertTrue(any('fixed_temperature' in error for error in errors))
 
+    def test_c4_transport_errors_do_not_set_the_speed_reference(self):
+        from leaderboard import build as lb
+        import shutil
+
+        source = lb.RUNS_DIR / "glm-kindlingai-gr8-v120"
+        valid, errors = lb.load_and_validate_run(source)
+        self.assertEqual(errors, [])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / source.name
+            shutil.copytree(source, path)
+            receipt = path / "result.json"
+            result = json.loads(receipt.read_text())
+            result.setdefault("errors", {})["c4"] = "HTTP Error 400: Bad Request"
+            for rnd in result["lanes"]["c4"].values():
+                rnd.update(wall_s=3.01, streams=[], complete=False)
+            receipt.write_text(json.dumps(result))
+            failed, errors = lb.load_and_validate_run(path)
+
+        self.assertEqual(errors, [])
+        self.assertIn("c4", failed["errors"])
+        self.assertIsNone(failed["metrics"]["c4"])
+        anchors = lb.compute_family_anchors([valid, failed])
+        self.assertEqual(anchors, lb.compute_family_anchors([valid]))
+        points = lb.compute_composite(failed["metrics"], family_anchor=anchors)
+        self.assertEqual(points["pillars"]["c4"], 0)
+
     def test_receipt_links(self):
         from leaderboard import build as lb
         # The protocol also has a c4 object. A click must land on the measured round.
