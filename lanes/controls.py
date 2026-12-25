@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Canonical request parameter builders so every lane sets explicit reasoning, thinking, and sampling controls.
 
-Never omit temperature, top_p, penalties, seed, or thinking/reasoning switches and let different
-inference servers fall back to incompatible defaults.
+Portable mode omits neutral penalties, template switches and non-greedy seeds for chat servers
+that reject them. Compare runs only with matching controls.
 """
 
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "default")
@@ -36,6 +36,8 @@ def chat_params(
     if portable:
         # Some endpoints reject even neutral penalties. Do not claim these were pinned.
         del params["presence_penalty"], params["frequency_penalty"]
+        if temperature != 0:
+            del params["seed"]
     if thinking:
         if effort and effort != "default":
             params["reasoning_effort"] = effort

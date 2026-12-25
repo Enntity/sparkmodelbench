@@ -345,6 +345,10 @@ class RequestControlsTest(unittest.TestCase):
     def test_explicit_chat_params_and_rigmark_extra_body_invariants(self):
         from lanes.controls import chat_params, rigmark_extra_body
 
+        portable = chat_params(thinking=False, portable=True, temperature=1)
+        self.assertNotIn("presence_penalty", portable)
+        self.assertNotIn("seed", portable)
+        self.assertIn("seed", chat_params(thinking=True, portable=True))
         thinking_on = chat_params(effort="low", thinking=True, temperature=0.0, seed=7)
         self.assertEqual(thinking_on["reasoning_effort"], "low")
         self.assertEqual(thinking_on["chat_template_kwargs"], {"thinking": True, "enable_thinking": True})
@@ -1120,4 +1124,3 @@ class EnergyTest(unittest.TestCase):
         with mock.patch("lanes.energy.subprocess.Popen", side_effect=lambda *a, **k: mock.Mock(stdout=["[N/A]\n"])):
             with self.assertRaisesRegex(RuntimeError, "no power reading from Spark 1 of 1"):
                 PowerWatch(["local"]).wait_ready(timeout=0.3)
-
