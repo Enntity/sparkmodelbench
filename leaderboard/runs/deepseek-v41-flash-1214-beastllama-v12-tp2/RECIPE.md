@@ -32,7 +32,8 @@ All 15 decode completion gates and all 24 two-hop needles passed (**103.14 s**, 
 | Serving image | `sha256:3ae523b253bef75fb3dc292ff36cfffe369912424e77c731f7dff4bf313d74eb` |
 | [result.json](result.json) | `b7fc8405ed56374c9e2334b41bb95c715f8169f35786a681d585cd8d39e4240c` |
 | [concurrency.json](concurrency.json) | `ba35a4c78ae1345d4426a49975d18902bec8b8cb694321af3cf7acd971ed98cc` |
-| [CARD.md](CARD.md) | `731fb9b67a8603b905a302f9c733b780e98d7bbbea96af7145f5ed540ca21464` |
+| [CARD.md](CARD.md) | `d9710701c670c21b1131cc07278e275dae9663dff0162252235caf19e203ca6d` |
+| [CARD.smb_out.md](CARD.smb_out.md) | `068037fd8201cd21028dbe5e74990744483edb4970dd9414e099bcaeb5f2bb9a` |
 
 ## Credits
 

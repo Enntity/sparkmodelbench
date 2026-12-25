@@ -52,6 +52,17 @@ Overall: **24/24** (100.00%) in 103.14 s.
 | prose | 48.84 | 39.73 | 1923 | 5/5 |
 | structured | 136.94 | 5.33 | 702 | 5/5 |
 
+## RigMark · concurrency
+
+Code prompts started together, 256 output tokens each, median of 3 rounds. Aggregate throughput includes prefill and scheduling.
+
+| Requests | Aggregate tok/s | Per-stream tok/s | Per-stream TTFT (s) |
+|---:|---:|---:|---:|
+| 1 | 54.59 | 59.31 | 0.40 |
+| 2 | 75.28 | 45.21 | 0.54 |
+| 4 | 102.30 | 30.84 | 1.48 |
+| 8 | 137.62 | 20.20 | 2.02 |
+
 ## SparkGLM · staggered C4
 
 | Round | Wall (s) | Stream TTFT (s) | Longest visible gap (s) | Full streams |
@@ -72,7 +83,3 @@ Median measured wall time **31.98 s**.
 | 65536 | 12.21 | 5,367.24 | 0.01 | 8,814,525.89 | zero cached tokens reported |
 | 131072 | 24.29 | 5,395.89 | 0.01 | 12,787,512.20 | zero cached tokens reported |
 | 262144 | 50.82 | 5,158.03 | 0.02 | 13,802,137.63 | zero cached tokens reported |
-
-## RigMark Â· concurrency
-
-
