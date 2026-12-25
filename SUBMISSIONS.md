@@ -33,6 +33,45 @@ Add these fields alongside the [precision and hardware metadata](README.md#submi
 - `source_url` is the HTTPS link for the board's download action. Link a pinned tree, commit, versioned recipe, release or artifact. Use `precision_source` for evidence about precision. The source link must work for people outside your team.
 - `build_access` must be `public` for every new measurement. `provenance` describes who verified the run. Community submitters use `community`.
 
+### Energy and heat (up to 6 points)
+
+Energy is measured, so it is accepted only from the receipt: run with [`--power-node`](README.md#measure-energy-and-heat) once per Spark and submit `result.json` and `power.json` unedited. The number of Sparks measured must match `tp_tier`. Only system-wide power scores: add `--power-meter` for wall meters, which need no driver, or load a power driver on every Spark. The board labels every figure **at the wall**, **whole system** or **GPU only**. GPU temperature and time slowed by heat come from the same receipt.
+
+[How it scores](README.md#measure-energy-and-heat). A run without system-wide power is valid, but earns none of these points.
+
+### Optional operational metadata (unscored)
+
+Submissions may also record startup timings and additional stack capabilities in `entry.json` (or via `run.py --cold-boot-s / --warm-boot-s / --extra-feature`). None of them affects `SparkIndex` or ranking:
+
+```json
+{
+  "boot_times": {
+    "cold_s": 142.5,
+    "warm_s": 38.2,
+    "note": "Empty JIT/page cache vs. cached TileLang and disk-Engram"
+  },
+  "extra_features": [
+    "LoRA",
+    "No-restart abliteration / per-request steering",
+    {"name": "Fine-tuning / training", "note": "Integrated QLoRA trainer", "url": "https://example.org/docs"}
+  ]
+}
+```
+
+- `boot_times.cold_s`: empty JIT/compile cache and cold OS page cache, process/container launch to first completion token.
+- `boot_times.warm_s`: cached JIT/CUDA graphs and warm local disk, restart to first completion token.
+- `extra_features`: free-form list of strings or `{name, note?, url?}` objects (`url` must use `https://`). Claimed features must exist in the published build or recipe and are indexed in leaderboard search.
+
+#### Ideas for `extra_features` (pick only what your build actually supports)
+
+| Category | Examples |
+|---|---|
+| **Sessions & KV persistence** | `Session resumption on restart`, `NVMe / disk KV cache offload`, `Multimodal prefix caching` |
+| **Runtime steering & adaptation** | `No-restart abliteration / per-request steering`, `LoRA hot-swap`, `Fine-tuning / training support` |
+| **Topology & hardware** | `Switchless multi-node (direct / triangle / ring)`, `Switched & uneven-TP scaling (TP2–TP8 / PP+TP)`, `Disk-offloaded experts (TP1/TP2)`, `Stock 4 KiB kernel mode`, `Zero-idle-wakeup RoCE networking` |
+| **API & agent extensions** | `OpenResponses / CustomTool API`, `Deferred tool loading (tool_reference)`, `High-res multi-image prompts (60+ images)`, `Exact batch-invariant temp=0` |
+| **Operations & lifecycle** | `Direct checkpoint loading (no conversion)`, `Sleep mode / memory-saver`, `Host OOM guard & recovery watchdog` |
+
 ## Feature support
 
 **All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Unchanged** independently requires [checkpoint and KV fidelity](README.md#serving-precision). A build can qualify for either category, both or neither. Always disclose missing features, including on Unchanged entries. Each category ranks the best qualifying run per package, model and hardware tier. These checks add no points and never change overall rankings.
