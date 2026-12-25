@@ -5,7 +5,7 @@ const unit = (v, suffix) => Number.isFinite(v) ? v.toLocaleString("en-US", {maxi
 const pct = (v) => Number.isFinite(v) ? Math.round(100 * v) + "%" : "—";
 const pair = (a, b) => Number.isFinite(a) && Number.isFinite(b) ? a + "/" + b : "—";
 function grid(headers, rows) {
-  return '<div class="preview-grid"><table><thead><tr>' + headers.map(h => '<th scope="col">' + esc(h) + '</th>').join("") +
+  return '<div class="preview-grid" tabindex="0"><table><thead><tr>' + headers.map(h => '<th scope="col">' + esc(h) + '</th>').join("") +
     "</tr></thead><tbody>" + rows.map(([name, ...cells]) => '<tr><th scope="row">' + esc(name) + "</th>" +
       cells.map(c => "<td>" + esc(c) + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>";
 }
@@ -19,19 +19,19 @@ export function report({id, build, note, measurements}) {
   for (const det of lane("determinism")) {
     const keys = ["same", "reasoning changed", "answer changed", "unverified", "failed"];
     body.push("<h4>Repeatability at temperature zero</h4>" + grid(["Comparison", "Same", "Reasoning changed", "Answer changed", "Unverified", "Failed"],
-      Object.entries(det.outcomes).map(([k, v]) => [k, ...keys.map(x => v[x])])));
+      Object.entries(det.outcomes || {}).map(([k, v]) => [k, ...keys.map(x => v[x])])));
   }
-  if (pace.length) body.push("<h4>Mixed arrivals</h4>" + grid(["Requests/s", "Completed", "Answer seen", "On target", "First text p95", "Gap p99", "Pause >0.5 s"],
+  if (pace.length) body.push("<h4>Mixed arrivals</h4>" + grid(["Requests/s", "Completed", "Answer seen", "On target", "First text p95", "Gap p99", "Max gap", "Pause >0.5 s"],
     pace.map(p => [p.rate_rps, pair(p.completed_requests, p.measured_requests), pair(p.answer_requests, p.measured_requests), pct(p.goodput_rate), unit(p.ttft_p95_s, " s"),
-      unit(p.gap_p99_ms, " ms"), pct(p.long_pause_share)])) +
+      unit(p.gap_p99_ms, " ms"), unit(p.max_gap_s, " s"), pct(p.long_pause_share)])) +
     "<p>On target requires completion, first text within 1 s (short) or 3 s (long), and p99 gaps up to 60 ms when measurable. Length stops count as completed. Answer seen requires visible text. Pauses count streams that returned text. Gaps are between streamed chunks, including reasoning.</p>");
   if (stalls.length) body.push("<h4>Short requests during background generation</h4>" +
-    grid(["Streams", "Long prompt", "Valid trials", "Probes answered", "First text p50", "Gap p99"],
+    grid(["Target streams", "Long prompt", "Overlap", "Valid trials", "Probes with text", "First text p50", "Gap p99"],
       stalls.map(s => [s.decode_streams, s.control ? "None" : unit(s.prefill_depth, " tokens") + (s.cold_verified ? "" : "*"),
-        pair(s.valid_repeats, s.repeats), pair(s.probes_answered, s.probes_sent), unit(s.probe_ttft_p50_s, " s"), unit(s.decode_p99_stall_s, " s")])) +
-    "<p>First text includes queueing. A dash means no measurement. * Cold cache unverified.</p>");
+        pct(s.decode_overlap_rate), pair(s.valid_repeats, s.repeats), pair(s.probes_answered, s.probes_sent), unit(s.probe_ttft_p50_s, " s"), unit(s.decode_p99_stall_s, " s")])) +
+    "<p>Overlap shows the share of target streams already writing at the start of the trial window. First text includes queueing and reasoning. A dash means no measurement. * Cold cache unverified.</p>");
   for (const s of lane("sampling")) body.push("<h4>Sampling at temperature one</h4><p>Single stream " + unit(s.decode_tokens_s, " tok/s") +
-    " · " + Object.entries(s.concurrency).map(([n,v]) => "C" + esc(n) + " total " + unit(v.aggregate_tokens_s, " tok/s")).join(" · ") + "</p>");
+    " · " + Object.entries(s.concurrency || {}).map(([n,v]) => "C" + esc(n) + " total " + unit(v.aggregate_tokens_s, " tok/s")).join(" · ") + "</p>");
   for (const r of rows.filter(r => r.summary.values)) {
     body.push("<h4>" + esc(r.lane.replaceAll("_", " ")) + "</h4>" +
       grid(["Measurement", "Result"], Object.entries(r.summary.values).map(([k,v]) =>
@@ -40,7 +40,7 @@ export function report({id, build, note, measurements}) {
   for (const r of measurements) {
     if (r.error || r.summary?.skip || r.summary?.why_not) body.push("<p>" + esc(r.name) + " · " + esc(r.error || r.summary.skip || r.summary.why_not) + "</p>");
   }
-  return '<details class="p5-report"><summary>' + esc(build) + '</summary><p>' + esc(note) + "</p>" + body.join("") +
+  return '<details class="p5-report"><summary>' + esc(build) + '</summary><p>' + esc(note) + "</p>" + '<p class="p5-scroll">Scroll tables sideways for more measurements.</p>' + body.join("") +
     '<p><a href="data/preview/' + encodeURIComponent(id) + '.json">Measurements and settings (JSON)</a></p></details>';
 }
 

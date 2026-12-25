@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=10";
 import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=9";
-import { panel, report } from "./preview.mjs?v=1";
+import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=7";
 
 const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
@@ -437,7 +437,7 @@ $("theme").addEventListener("click", () => {
 });
 
 try {
-  const response = await fetch("data/leaderboard.json?v=10", { cache: "no-cache" });
+  const response = await fetch("data/leaderboard.json?v=11", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const data = await response.json();
   board = loadBoard(data);

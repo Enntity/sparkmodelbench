@@ -68,7 +68,7 @@ def summaries(folder):
         for key in run["requested"]:
             plan = run["protocol"]
             settings = plan.get(key) or {k: v for k, v in plan.items()
-                                        if k.startswith(("task_" if key == "quality" else key + "_",))}
+                                        if k.startswith("task_" if key == "quality" else key + "_")}
             row = run["lanes"].get(key)
             if key in run.get("errors", {}):
                 row = None
