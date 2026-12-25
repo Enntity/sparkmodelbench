@@ -563,6 +563,18 @@ class SmoothnessGroupTest(unittest.TestCase):
             summary, raw = run_prefill_stall(srv.base, "m", "", 131072, "low", plan, self.UNIT)
         return summary, raw
 
+    def test_control_sends_probes_without_sizing_or_injecting_a_prompt(self):
+        from lanes.smoothness import run_prefill_stall
+        with _StallServer(refuse_long=True) as srv:
+            summary, _ = run_prefill_stall(srv.base, "m", "", 1024, "low", {
+                "control": True, "decode_streams": 2, "probe_offsets_s": [0.05],
+                "warmup_s": 0.05, "start_timeout_s": 0.5, "decode_max_tokens": 60,
+                "repeats": 1, "timeout_s": 2}, self.UNIT)
+        self.assertEqual(summary["probes_answered"], 1)
+        self.assertTrue(summary["control"])
+        self.assertIsNone(summary["cold_prefill_ttft_s"])
+        self.assertFalse(summary["cold_verified"])
+
     def test_a_long_prompt_beside_running_streams_is_measured(self):
         summary, raw = self.stall(long_s=0.4)
         self.assertEqual((summary["valid_repeats"], summary["decode_overlap_rate"]), (1, 1.0), raw)
@@ -1124,3 +1136,43 @@ class EnergyTest(unittest.TestCase):
         with mock.patch("lanes.energy.subprocess.Popen", side_effect=lambda *a, **k: mock.Mock(stdout=["[N/A]\n"])):
             with self.assertRaisesRegex(RuntimeError, "no power reading from Spark 1 of 1"):
                 PowerWatch(["local"]).wait_ready(timeout=0.3)
+
+
+class UnscoredTest(unittest.TestCase):
+    def test_ranked_builder_rejects_preview(self):
+        from leaderboard.build import load_and_validate_run
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "entry.json").write_text("{}")
+            (root / "result.json").write_text('{"protocol":{"version":5}}')
+            run, errors = load_and_validate_run(root)
+            self.assertIsNone(run)
+            self.assertIn("Protocol 5", errors[0])
+
+    def test_preview_export_excludes_raw_text_and_errors(self):
+        from preview_report import summaries
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            row = {"profile":"screen-v1", "settings":{}, "portable":True, "model":"test", "context":256,
+                   "error":"private hostname", "raw":{"content":"private answer"}}
+            (path / "pace-1.5.json").write_text(json.dumps(row))
+            exported = list(summaries(path))
+            self.assertEqual(exported[0]["error"], "Measurement failed")
+            self.assertNotIn("private", json.dumps(exported))
+
+    def test_full_report_exports_other_lanes_without_private_fields(self):
+        from preview_report import summaries
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            result = {"experimental": True, "protocol": {"version": 5, "task_seconds": 90},
+                      "model": "test", "portable": True, "appliance": {},
+                      "requested": ["quality", "compliance", "sessions"],
+                      "lanes": {"quality": {"one": {"passed": True, "failure": "private"}},
+                                "compliance": {"checks": {"stream": False}, "total": 1, "passed": 0}},
+                      "errors": {"sessions": "private"}}
+            (path / "result.json").write_text(json.dumps(result))
+            exported = list(summaries(path))
+            self.assertEqual(exported[0]["summary"]["values"]["Tasks passed"], 1)
+            self.assertFalse(exported[1]["summary"]["values"]["stream"])
+            self.assertEqual(exported[2]["error"], "Measurement failed")
+            self.assertNotIn("private", json.dumps(exported))

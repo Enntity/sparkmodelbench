@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Energy and heat per lane, read on every Spark while the lane runs.
 
-Measure energy per output token for ``decode`` and ``concurrency``, less the share of time slowed by heat.
+Measure energy per output token for ``decode`` and ``concurrency``, and report the share of time slowed by heat separately.
 
 System-wide power comes from wall meters (``--power-meter``, no driver needed) or from
 the ``sys_total`` hwmon channel of a Spark power driver (spark_hwmon or dgx-spark-power-control).

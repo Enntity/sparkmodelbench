@@ -1,5 +1,7 @@
 # SparkModelBench submission rules
 
+[Protocol 5 preview](docs/protocol5-preview.md) adds optional, unscored serving diagnostics. Ranked submissions continue to use Protocol 4.
+
 We compare **the serving build people can run**. We welcome original engines, forks, wrappers, tuning profiles, patched engines and packaged distributions. Give the upstream team credit and identify what you changed. These rules apply to everyone, including Enntity.
 
 ## What qualifies

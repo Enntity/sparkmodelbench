@@ -252,7 +252,7 @@ def _render_lane(lane, result):
 def render(result):
     lanes = result["lanes"]
     meta = result["appliance"]
-    lines = [f"# {result['model']} · SparkModelBench", "",
+    lines = [f"# {result['model']} · SparkModelBench · Unscored Protocol 5 preview", "",
              f"{meta['hardware']} · {meta['serving_engine']}", "",
              "Serving measurements and quality tasks by **Alex Ellis, OpenFaaS Ltd**. "
              "[RigMark](https://github.com/alexellis/rigmark) · "

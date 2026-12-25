@@ -67,7 +67,7 @@ def _complete(base, model, key, prompt, max_tokens, seed, effort, portable=False
 
 def _compare(first, second, verified=True):
     """Say how the second reply to a prompt differs from the first, and where the difference starts."""
-    if not first or not second or not (first["reasoning"] or first["content"]):
+    if not first or not second or not (first["reasoning"] or first["content"]) or not (second["reasoning"] or second["content"]):
         return {"outcome": "failed", "reasoning_same": None, "answer_same": None, "differs_at": None}
     same = {part: first[part] == second[part] for part in ("reasoning", "content")}
     differs_at = None

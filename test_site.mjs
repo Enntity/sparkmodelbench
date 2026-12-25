@@ -609,3 +609,19 @@ test("each category independently chooses one eligible run per package", () => {
   assert.equal(b.byId.get("Stock").archived, true);
   assert.equal(boardView(b, { ...all, unchanged: true, older: true }).sections[0].rows[1].place, "–");
 });
+
+import { panel } from "./site/preview.mjs";
+test("Protocol 5 reports cannot change winners or inject server markup", () => {
+  const reports = [{id: "example", build: "A < B", note: "<script>", measurements: [
+    {name:"short", lane:"pacing", summary:{rate_rps:1.5, measured_requests:10, completed_requests:1, answer_requests:0, goodput_rate:0.1}},
+    {name:"control", lane:"prefill_stall", summary:{decode_streams:4, control:true, probes_sent:3, probes_answered:0}},
+    {name:"batch", lane:"determinism", error:"<iframe>"},
+  ]}];
+  const html = panel(reports);
+  assert.match(html, /1\/10/);
+  assert.match(html, /0\/10/);
+  assert.match(html, /None/);
+  assert.match(html, /&lt;iframe&gt;/);
+  assert.doesNotMatch(html, /<script>|<iframe>/);
+  assert.deepEqual(loadBoard({...data, previews:reports}), loadBoard({...data, previews:[]}));
+});

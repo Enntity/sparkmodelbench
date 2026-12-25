@@ -387,6 +387,8 @@ def load_and_validate_run(run_dir: Path):
     result_text = result_bytes.decode()
     entry = json.loads(entry_text)
     result = json.loads(result_text)
+    if result.get("experimental") or (result.get("protocol") or {}).get("version") == 5:
+        return None, [f"{run_dir.name}: Protocol 5 reports do not belong in ranked runs"]
 
     for field in REQUIRED_ENTRY_FIELDS:
         if not entry.get(field):
@@ -852,6 +854,19 @@ def build(check_only=False):
         "hardware_groups": hardware_groups,
         "runs": runs,
     }
+
+    reports = []
+    for path in sorted((ROOT / "site/data/preview").glob("*.json")):
+        report = json.loads(path.read_text())
+        if (not re.fullmatch(r"[a-z0-9-]+", path.stem) or report.get("id") != path.stem
+                or not report.get("measurements") or not report.get("build") or not report.get("note")
+                or (report.get("run") and not any(r["id"] == report["run"] for r in runs))):
+            raise ValueError(f"Invalid preview report: {path}")
+        reports.append({**report, "measurements": [
+            {k: v for k, v in m.items() if k in ("lane", "name", "summary", "error")}
+            for m in report["measurements"]]})
+    if reports:
+        payload["previews"] = reports
 
     if not check_only:
         OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
