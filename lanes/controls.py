@@ -33,6 +33,9 @@ def chat_params(
         "frequency_penalty": 0.0,
         "seed": int(seed),
     }
+    if portable:
+        # Some endpoints reject even neutral penalties. Do not claim these were pinned.
+        del params["presence_penalty"], params["frequency_penalty"]
     if thinking:
         if effort and effort != "default":
             params["reasoning_effort"] = effort
@@ -50,7 +53,7 @@ def chat_params(
 
 def rigmark_extra_body(effort: str = "low", portable: bool = False) -> dict:
     """Extra body for RigMark decode and concurrency lanes (RigMark already fixes temperature/top_p/seed)."""
-    extra = {
+    extra = {} if portable else {
         "presence_penalty": 0.0,
         "frequency_penalty": 0.0,
     }
