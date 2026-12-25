@@ -4,6 +4,8 @@ Matched records for reviewing the lanes proposed in #206. These are not ranked e
 
 All five served `deepseek-ai/DeepSeek-V4.1-Flash-1214` at `8108c1f477ea` on the same four DGX Sparks (switchless ring, 64 KiB kernel 7.0.0-1019, GPU clocks uncapped), one after another on 24 December 2026, with the same prompts, limits and client. Each engine ran **once**, so small differences mean little. The runs were made by the author of spark-ds41f, one of the five.
 
+> **Please don't post the candidate-89 numbers.** [candidate-89](https://github.com/christopherowen/spark-ds41f/releases/tag/candidate-89) is a pre-release of spark-ds41f, and its numbers can change before release. They are here only for reviewing the new lanes. Please don't quote, chart or share them anywhere else until the release that contains it is out. Numbers measured on a full spark-ds41f release are welcome at any time.
+
 ## Results
 
 | | spark-ds41f candidate-89 | SparkSeek v0.7.0 | ds41-fast v0.18.0 | ALDRISE v2.0.1 | MiaAI dsgb10 v1.9.1 |
