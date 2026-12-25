@@ -48,6 +48,115 @@ def gpu_clock_metadata(entry, appliance):
     return clock
 
 
+def boot_times_metadata(entry, result):
+    """Validate optional cold/warm boot timings (unscored operational metadata)."""
+    allowed = {"cold_s", "warm_s", "note"}
+    merged = {}
+    for source in (result, entry):
+        raw = source.get("boot_times")
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            raise ValueError("boot_times must be an object")
+        extra = set(raw) - allowed
+        if extra:
+            raise ValueError(f"boot_times has unknown field(s): {', '.join(sorted(extra))}")
+        for key in ("cold_s", "warm_s"):
+            val = raw.get(key)
+            if val is None:
+                continue
+            if type(val) not in (int, float) or not math.isfinite(val) or val <= 0:
+                raise ValueError(f"boot_times.{key} must be a positive finite number")
+            val = round(float(val), 2)
+            if key in merged and abs(merged[key] - val) > 1e-6:
+                raise ValueError(f"boot_times.{key} contradicts the receipt")
+            merged[key] = val
+        note = raw.get("note")
+        if note is not None:
+            if not isinstance(note, str):
+                raise ValueError("boot_times.note must be a string")
+            note = note.strip()
+            if note:
+                merged["note"] = note
+    if not merged or ("cold_s" not in merged and "warm_s" not in merged):
+        return {}
+    return {"boot_times": merged}
+
+
+def energy_metadata(entry, result):
+    """Measured joules per 1,000 output tokens by lane, and heat over the run. Both count towards SparkIndex."""
+    if "energy" in entry:
+        raise ValueError("energy comes from the measured receipt (run.py --power-node), not entry.json")
+    raw = result.get("energy")
+    if raw is None:
+        return {}
+    if raw["scope"] not in ("wall", "system", "gpu"):
+        raise ValueError("energy.scope must be wall, system or gpu")
+    tier = entry.get("tp_tier", "tp1-128gb")
+    if tier.split("-")[0] != f"tp{raw['nodes']}":
+        raise ValueError(f"power was read on {raw['nodes']} Spark(s) but the run is {tier}")
+    lanes = {row["lane"]: row["joules_per_1k_output_tokens"] for row in raw["lanes"]
+             if "joules_per_1k_output_tokens" in row}
+    if any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in lanes.values()):
+        raise ValueError("energy per token must be a positive finite number")
+    info = {"energy": {"scope": raw["scope"], "joules_per_1k_output_tokens": lanes}} if lanes else {}
+    heat = [(row["max_gpu_c"], row["thermal_slowdown_s"], row["seconds"]) for row in raw["lanes"] if "max_gpu_c" in row]
+    if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for row in heat for v in row):
+        raise ValueError("GPU temperature and thermal slowdown must be finite and not negative")
+    if heat:
+        slowed, measured = sum(s for _, s, _ in heat), sum(t for _, _, t in heat)
+        info["heat"] = {"max_gpu_c": max(c for c, _, _ in heat), "slowdown_s": round(slowed, 1),
+                        "slowed_share": round(min(1.0, slowed / measured), 4) if measured else 0.0}
+    return info
+
+
+def extra_features_metadata(entry, result):
+    """Validate optional free-form extra features (unscored, searchable tags or {name, note, url})."""
+    items = []
+    seen = set()
+    for source in (result, entry):
+        raw = source.get("extra_features")
+        if raw is None:
+            continue
+        if not isinstance(raw, list):
+            raise ValueError("extra_features must be a list")
+        for item in raw:
+            if isinstance(item, str):
+                name = item.strip()
+                note = ""
+                url = ""
+            elif isinstance(item, dict):
+                extra = set(item) - {"name", "note", "url"}
+                if extra:
+                    raise ValueError(f"extra_features item has unknown field(s): {', '.join(sorted(extra))}")
+                name = (item.get("name") or "").strip() if isinstance(item.get("name"), str) else ""
+                note = (item.get("note") or "").strip() if isinstance(item.get("note", ""), str) else None
+                url = (item.get("url") or "").strip() if isinstance(item.get("url", ""), str) else None
+                if note is None or url is None:
+                    raise ValueError("extra_features note and url must be strings")
+            else:
+                raise ValueError("each extra_features entry must be a string or {name, note?, url?}")
+            if not name or len(name) > 80:
+                raise ValueError("each extra_features name must be 1–80 characters")
+            if len(note) > 240:
+                raise ValueError("extra_features note must be at most 240 characters")
+            if url:
+                parts = urlsplit(url)
+                if parts.scheme != "https" or not parts.netloc:
+                    raise ValueError("extra_features url must be an https:// URL")
+            key = name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            rec = {"name": name}
+            if note:
+                rec["note"] = note
+            if url:
+                rec["url"] = url
+            items.append(rec)
+    return {"extra_features": items} if items else {}
+
+
 def precision_flags(precision):
     """Original-model and cache filters are separate from serving badges."""
     if not isinstance(precision, dict) or set(precision) != {"target", "kv"}:
@@ -67,15 +176,29 @@ def precision_flags(precision):
     return tags
 
 
-def verified_cold(counts):
+def verified_cold(row, depth):
+    """Every cold read reported no reused input beyond the chat template, which is under 1% of the prompt."""
+    counts, template = (row.get("cold") or {}).get("cached_tokens"), row.get("template_tokens", 0)
+    if type(template) is not int or not 0 <= template <= int(depth) // 100:
+        template = 0
     return (isinstance(counts, list) and len(counts) == PLAN["prefill_pairs"]
-            and all(type(count) is int and count == 0 for count in counts))
+            and all(type(count) is int and 0 <= count <= template for count in counts))
 
 
-def prefill_gaps(lane, limit):
+def is_lossless(run):
+    """Reference math (no in-memory quantization of the main model), no quantized weights, and full/exact KV."""
+    prec = run.get("precision") or {}
+    return (
+        run.get("checkpoint_use") == "as_shipped"
+        and prec.get("target") == "native"
+        and prec.get("kv") in FULL_KV
+    )
+
+
+def prefill_gaps(lane, limit, depths=None):
     """Require the protocol's cold/replay pairs at every depth that fits."""
     gaps = {}
-    for depth in PLAN["prefill_depths"]:
+    for depth in (depths if depths is not None else PLAN["prefill_depths"]):
         if limit and depth + 8 > limit:  # run.py reserves eight output tokens
             continue
         row = (lane or {}).get(str(depth)) or {}
@@ -88,7 +211,7 @@ def prefill_gaps(lane, limit):
         elif any(not isinstance(counts, list) or len(counts) != PLAN["prefill_pairs"]
                  for counts in (cold.get("cached_tokens"), replay.get("cached_tokens"))):
             reason = "Incomplete records for the cold and replay pairs"
-        elif not verified_cold(cold["cached_tokens"]):
+        elif not verified_cold(row, depth):
             reason = "Could not verify zero reused tokens on every cold read"
         else:
             continue
@@ -115,6 +238,7 @@ def run_badges(run, prefill):
     worst = max(deltas, default=0)
     return {
         "native": run["checkpoint_use"] == "as_shipped" and run["precision"]["kv"] in FULL_KV,
+        "lossless": is_lossless(run),
         "lossy": "red" if worst > NLL_RED else "yellow" if worst > NLL_TOLERANCE else None,
         "incomplete": gaps or None,
     }

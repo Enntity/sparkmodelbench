@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=10";
-import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=9";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=14";
+import { COLUMNS, COLUMN_GROUPS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=13";
 import { drawWall } from "./wall.mjs?v=7";
 
 const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
@@ -219,21 +219,26 @@ function drawTable({ model, tier, state: own, rows }, alone) {
   const key = `${model}/${tier}`, sort = COLUMNS.find((c) => c.key === state.sort) || COLUMNS[0];
   if (rows.findIndex((r) => r.engine.id === state.run) >= TABLE_LIMIT) expanded.add(key);
   const every = alone || expanded.has(key), id = esc(key);
-  const head = (name, label, unit = "", about = "", part = "") => {
+  const isGroupStart = (i) => i > 0 && COLUMNS[i].group !== COLUMNS[i - 1].group;
+  const groupRow = `<tr class="group-row"><th colspan="2" class="blank" aria-hidden="true"></th>${COLUMN_GROUPS.map((g) => {
+    const span = COLUMNS.filter((c) => c.group === g.id).length;
+    return span ? `<th scope="colgroup" colspan="${span}" class="group-head${g.label ? " group-start" : " blank"}" title="${esc(g.about)}">${esc(g.label)}</th>` : "";
+  }).join("")}</tr>`;
+  const head = (name, label, unit = "", about = "", part = "", cls = "") => {
     const on = state.sort === name, down = on && (COLUMNS.find((c) => c.key === name)?.lower || name === "engine") === state.reverse;
-    return `<th scope="col"${part && ` style="--part: var(--${part})"`}${on ? ` aria-sort="${down ? "descending" : "ascending"}"` : ""}><button type="button" title="${about}" data-key="${id} ${name}" data-go="${esc(writeBoard({ ...state, sort: name, reverse: on && !state.reverse }))}">${label}<small>${unit}</small></button></th>`;
+    return `<th scope="col"${cls ? ` class="${cls}"` : ""}${part && ` style="--part: var(--${part})"`}${on ? ` aria-sort="${down ? "descending" : "ascending"}"` : ""}><button type="button" title="${about}" data-key="${id} ${name}" data-go="${esc(writeBoard({ ...state, sort: name, reverse: on && !state.reverse }))}">${label}<small>${unit}</small></button></th>`;
   };
   const body = (every ? rows : rows.slice(0, TABLE_LIMIT)).map(({ engine: e, place, overall, medal, note, awards, warnings, parts, cells }) => {
     const open = e.id === state.run;
     return `<tr class="row ${medal}${open ? " opened" : ""}"><td class="place">${medal ? `<span class="medal" title="${medal[0].toUpperCase() + medal.slice(1)} medal">${icon("medal")}${place}</span>` : place}</td>
       <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name).replaceAll("/", "/<wbr>")}</strong>${note && ` <small>${esc(note)}</small>`}${buildLabel(e)}
-        <span class="chips">${e.ours ? '<b class="chip">Made by Enntity</b>' : ""}${awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)).join("")}${e.weights.unchanged ? chip("", "check", e.weights.label) : ""}<small>${esc([e.weights.unchanged ? "" : e.weights.label, e.clock, overall].filter(Boolean).join(" · "))}</small>${warnings.map((w) => chip("warn", "alert", w)).join("")}</span></button></th>
-      ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${c.star ? ` title="${esc(c.star)}"` : ""}${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
+        <span class="chips">${e.ours ? '<b class="chip">Made by Enntity</b>' : ""}${awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)).join("")}${e.weights.lossless ? chip("", "check", e.weights.label) : ""}<small>${esc([e.weights.lossless ? "" : e.weights.label, e.clock, overall].filter(Boolean).join(" · "))}</small>${warnings.map((w) => chip("warn", "alert", w)).join("")}</span></button></th>
+      ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index", isGroupStart(i) && "group-start"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${c.star ? ` title="${esc(c.star)}"` : ""}${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
   }).join("");
   return `<section>
-    <div class="list-head"><h2><a data-key="${id}" href="${esc(writeBoard(own))}">${esc(model)}</a></h2><span class="quiet">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}${state.unchanged ? ", unchanged engines" : ""}</span>
-      <a href="${esc(writeLink({ model, tier, use: "everything", unchanged: state.unchanged, full: state.full }))}">Compare and race</a></div>
-    <table class="board"><thead><tr><th scope="col">Place</th>${head("engine", "Engine")}${COLUMNS.map((c) => head(c.key, c.label, c.unit, c.about, c.part)).join("")}</tr></thead><tbody>${body}</tbody></table>
+    <div class="list-head"><h2><a data-key="${id}" href="${esc(writeBoard(own))}">${esc(model)}</a></h2><span class="quiet">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}, ${state.quantized ? "quantized engines" : "lossless engines"}</span>
+      <a href="${esc(writeLink({ model, tier, use: "everything", quantized: state.quantized, private: state.private }))}">Compare and race</a></div>
+    <div class="board-wrap"><table class="board"><thead>${groupRow}<tr><th scope="col">Place</th>${head("engine", "Engine")}${COLUMNS.map((c, i) => head(c.key, c.label, c.unit, c.about, c.part, isGroupStart(i) ? "group-start" : "")).join("")}</tr></thead><tbody>${body}</tbody></table></div>
     ${alone || rows.length <= TABLE_LIMIT ? "" : `<button type="button" class="secondary" data-key="${id} more" data-more="${id}" aria-expanded="${every}">${every ? `Show ${TABLE_LIMIT}` : `Show all ${rows.length}`}</button>`}
     ${/\*<\/b>/.test(body) ? '<p class="quiet legend">* Open the engine for the footnote.</p>' : ""}
   </section>`;
@@ -246,38 +251,42 @@ function drawDetails(e, cells) {
     <dl class="points">${d.points.map((p) => `<div style="--share: ${p.share * 100}%; --part: var(--${p.key})"><dt>${p.label} <small>of ${p.max}</small></dt><dd>${p.points}</dd></div>`).join("")}</dl>
     <div>
       ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
+      ${d.extraFeatures.length ? `<h3>Extra features</h3><div class="extra-features">${d.extraFeatures.map((f) => (f.url ? `<a class="chip" href="${esc(f.url)}" target="_blank" rel="noopener"${f.note ? ` title="${esc(f.note)}"` : ""}>${esc(f.name)}</a>` : `<span class="chip"${f.note ? ` title="${esc(f.note)}"` : ""}>${esc(f.name)}</span>`)).join("")}</div>` : ""}
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
-      <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
+      <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", quantized: !e.weights.lossless, private: e.private, run: e.id }))}">Race it</a>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
       <details><summary>Feature support</summary>
         ${e.support.details.map((line) => `<p>${esc(line)}</p>`).join("")}
         <p>Only features required by this model are listed. Unverified means we lack evidence.</p>
       </details>
       <details><summary>Notes from the run</summary>${d.notes.map((n) => `<p>${esc(n)}</p>`).join("")}</details>
-      ${d.versions.length ? `<h3>Versions tested</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, unchanged: false, full: false, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked overall" : ""}</span></li>`).join("")}</ul>` : ""}
+      ${d.versions.length ? `<h3>Versions tested</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, quantized: v.quantized, private: state.private || v.private, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", current" : ""}</span></li>`).join("")}</ul>` : ""}
     </div></div></td></tr>`;
 }
 
 function drawBoard() {
-  const { tiers, models, older, sections } = boardView(board, state);
+  const { tiers, models, older, privateBuilds, sections } = boardView(board, state);
   const tab = (t) => `<a data-key="${esc(t.label)}" href="${esc(writeBoard(t.state))}"${t.current ? ' aria-current="true"' : ""}>${esc(t.label)} <small>${t.count}</small></a>`;
-  const toggle = (label, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label}</button>`;
+  const toggle = (label, on, to, key = label) => `<button type="button" data-key="${key}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label}</button>`;
   const option = (label, to, current) => `<option value="${esc(writeBoard(to))}"${current ? " selected" : ""}>${esc(label)}</option>`;
   const n = sections.reduce((sum, s) => sum + s.rows.length, 0);
-  const description = state.unchanged ? "Checkpoint as published with full-precision KV. Features may vary."
-    : state.full ? "Every feature of the original model verified." : "Ranked within each model.";
+  const description = state.quantized
+    ? "Quantized checkpoints, in-memory quantization, or compressed KV cache."
+    : "Reference math, native weights as shipped, and full-precision KV.";
   $("found").textContent = `${n} ${n === 1 ? "engine" : "engines"} · ${description}`;
-  const filter = (unchanged, full) => ({ ...state, unchanged, full, run: null, older: false });
-  $("category").innerHTML = toggle("All engines", !state.unchanged && !state.full, filter(false, false))
-    + toggle("Full features", state.full, filter(false, true)) + toggle("Unchanged", state.unchanged, filter(true, false));
+  const mode = (quantized) => ({ ...state, quantized, model: null, tier: null, run: null, older: false });
+  $("category").innerHTML = toggle("Lossless", !state.quantized, mode(false))
+    + toggle("Quantized", state.quantized, mode(true));
   if (document.activeElement !== $("search")) $("search").value = state.q;
   $("tiers").innerHTML = tiers.map(tab).join("");
   $("models").innerHTML = models.map(tab).join("");
   $("modelSelect").innerHTML = models.map((m) => option(`${m.label} (${m.count})`, m.state, m.current)).join("");
   $("sortSelect").innerHTML = COLUMNS.map((c) => option(c.label, { ...state, sort: c.key, reverse: false }, c.key === state.sort)).join("");
-  $("toggles").innerHTML = older.count ? toggle(`Older versions (${older.count})`, state.older, older.state) : "";
+  const privLabel = privateBuilds.count ? `Private builds (${privateBuilds.count})` : "Private builds";
+  $("toggles").innerHTML = toggle(privLabel, state.private, privateBuilds.state, "Private builds")
+    + (older.count ? toggle(`Older versions (${older.count})`, state.older, older.state, "Older versions") : "");
   $("tables").innerHTML = sections.map((s) => drawTable(s, sections.length === 1)).join("")
-    || `<section><p>${(state.unchanged || state.full) && !state.q ? "No builds verified in this category yet." : "Nothing matches."} <a href="${esc(writeBoard({ ...state, q: "", unchanged: false, full: false, run: null }))}">Show all engines</a></p></section>`;
-  document.title = `${state.model || "Leaderboard"} · SparkModelBench`;
+    || `<section><p>${state.q ? "Nothing matches." : `No ${state.quantized ? "quantized" : "lossless"} builds for this filter yet.`} <a href="${esc(writeBoard({ ...state, q: "", model: null, tier: null, quantized: !state.q && !state.quantized, run: null }))}">${state.q ? "Clear search" : state.quantized ? "Show lossless" : "Switch to quantized"}</a></p></section>`;
+  document.title = `${state.model || (state.quantized ? "Quantized Leaderboard" : "Lossless Leaderboard")} · SparkModelBench`;
 }
 
 // Redrawing replaces every control. This keeps the one just used focused, and in the same place on screen.
@@ -301,7 +310,7 @@ function drawRanking() {
   const role = (e) => (e === now.top ? (solo ? "Only entry" : "Top pick") : e === now.left || e === now.rival ? "Racing" : "Race it");
   $("ranking").innerHTML = `<thead><tr>${["Place", "Engine", now.head].map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => {
     const cell = `<td><div class="score"><b>${esc(r.value)}</b><span class="bar"><i style="width:${r.share * 100}%"></i></span><span class="quiet">${role(r.engine)}</span></div></td>`;
-    const setup = `<small><b${r.engine.weights.unchanged ? ' class="unchanged"' : ""}>${esc(r.engine.weights.label)}</b> ${esc([r.badges, r.engine.setup].filter(Boolean).join(". "))}</small>`;
+    const setup = `<small><b${r.engine.weights.lossless ? ' class="unchanged"' : ""}>${esc(r.engine.weights.label)}</b> ${esc([r.badges, r.engine.setup].filter(Boolean).join(". "))}</small>`;
     return `<tr${r.engine === now.top ? ' class="top"' : ""}><td class="place">${r.place}</td><th scope="row">${button(r, setup)}</th>${cell}</tr>`;
   }).join("")}</tbody>`;
   $("full").href = writeBoard({ ...state, sort: "composite", run: null });
@@ -434,7 +443,7 @@ $("theme").addEventListener("click", () => {
 });
 
 try {
-  const response = await fetch("data/leaderboard.json?v=10", { cache: "no-cache" });
+  const response = await fetch("data/leaderboard.json?v=11", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   board = loadBoard(await response.json());
   $("updated").textContent = `Results through ${new Date(board.updated).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}.`;

@@ -8,6 +8,8 @@ import time
 import urllib.error
 import urllib.request
 
+from lanes.controls import chat_params
+
 
 def _unique_tokens(rng, count, prefix, lo, hi, width):
     seen = set()
@@ -58,18 +60,14 @@ def grade_answer(content, expected):
     return got == expected, got
 
 
-def _ask(base, model, key, prompt, effort, max_tokens, seed, timeout=900):
+def _ask(base, model, key, prompt, effort, max_tokens, seed, timeout=900, portable=False):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0,
-        "top_p": 1,
-        "seed": seed,
         "max_tokens": max_tokens,
         "stream": False,
+        **chat_params(thinking=True, effort=effort, temperature=0, top_p=1, seed=seed, portable=portable),
     }
-    if effort != "default":
-        body["reasoning_effort"] = effort
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
@@ -101,7 +99,7 @@ def _ask(base, model, key, prompt, effort, max_tokens, seed, timeout=900):
     }
 
 
-def run_needles(base, model, key, context_limit, effort, settings):
+def run_needles(base, model, key, context_limit, effort, settings, portable=False):
     seed = int(settings["seed"])
     tables_per_depth = int(settings["tables_per_depth"])
     queries_per_table = int(settings["queries_per_table"])
@@ -141,7 +139,7 @@ def run_needles(base, model, key, context_limit, effort, settings):
                 )
                 t0 = time.monotonic()
                 try:
-                    resp = _ask(base, model, key, prompt, effort, max_tokens, seed, timeout=timeout)
+                    resp = _ask(base, model, key, prompt, effort, max_tokens, seed, timeout=timeout, portable=portable)
                     passed, got = grade_answer(resp["content"], expected)
                     err = None
                 except (OSError, ValueError, KeyError, IndexError, RuntimeError, urllib.error.URLError) as exc:

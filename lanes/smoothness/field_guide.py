@@ -7,6 +7,8 @@ import threading
 import time
 import urllib.request
 
+from lanes.controls import chat_params
+
 TOPICS = ("distributed systems engineering", "surprising facts about the solar system",
           "deep-ocean science and exploration", "practical robotics and embodied AI")
 
@@ -24,10 +26,11 @@ def capture(base, model, key, salt, settings, portable):
                   "Start immediately with item 1. Use one short item per line, no introduction, "
                   "no conclusion, and continue until the response limit.")
         body = dict(model=model, messages=[{"role": "user", "content": prompt}], stream=True,
-                    stream_options={"include_usage": True}, temperature=0, top_p=1,
-                    max_tokens=settings["output"])
+                    stream_options={"include_usage": True}, max_tokens=settings["output"],
+                    **chat_params(thinking=False, effort="low", temperature=0, top_p=1,
+                                  seed=20261224 + index, portable=portable))
         if not portable:
-            body.update(ignore_eos=True, chat_template_kwargs={"enable_thinking": False})
+            body["ignore_eos"] = True
         headers = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = "Bearer " + key
@@ -56,7 +59,7 @@ def capture(base, model, key, salt, settings, portable):
                         row["usage"] = chunk["usage"]
                     for choice in chunk.get("choices", []):
                         delta = choice.get("delta", {})
-                        if delta.get("content") or delta.get("reasoning_content"):
+                        if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning"):
                             row["events"].append({"s": time.monotonic() - zero,
                                                   "visible": bool(delta.get("content"))})
                         if choice.get("finish_reason"):
