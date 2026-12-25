@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=10";
 import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=9";
+import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=7";
 
 const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
@@ -9,6 +10,7 @@ const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
 let board, state, now;
+let reports = [];
 let showAll = false, onBoard = false;
 const expanded = new Set(); // tables showing every row
 const last = { toBoard: "?", toPick: "?view=pick" }; // so switching views returns to where you were
@@ -248,6 +250,7 @@ function drawDetails(e, cells) {
       ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
       <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
+      ${reports.filter(r => r.run === e.id).map(report).join("")}
       <details><summary>Feature support</summary>
         ${e.support.details.map((line) => `<p>${esc(line)}</p>`).join("")}
         <p>Only features required by this model are listed. Unverified means we lack evidence.</p>
@@ -434,9 +437,16 @@ $("theme").addEventListener("click", () => {
 });
 
 try {
-  const response = await fetch("data/leaderboard.json?v=10", { cache: "no-cache" });
+  const response = await fetch("data/leaderboard.json?v=11", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  board = loadBoard(await response.json());
+  const data = await response.json();
+  board = loadBoard(data);
+  reports = data.previews || [];
+  if (reports.length) {
+    $("preview").innerHTML = panel(reports);
+    $("preview").hidden = false;
+    $("preview").open = location.hash === "#preview";
+  }
   $("updated").textContent = `Results through ${new Date(board.updated).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}.`;
   listen();
   $("main").hidden = false;

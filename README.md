@@ -6,6 +6,8 @@
 
 # SparkModelBench
 
+[Protocol 5 preview](docs/protocol5-preview.md) adds optional, unscored serving diagnostics. Ranked submissions continue to use Protocol 4.
+
 **[View the Public Leaderboard →](https://enntity.github.io/sparkmodelbench/)** · [What do the labels mean?](#serving-precision) · [How is quality scored?](#reading-quality-and-prompt-nll)
 
 **SparkModelBench runs Alex Ellis’s RigMark and RigMark Quality with the settings we use to compare Spark inference servers.** Alex Ellis and OpenFaaS Ltd publish both projects under the MIT license. The serving prompts, decode and prefill measurements, quality tasks, tools, graders and upstream receipts come from their work. [RigMark](https://github.com/alexellis/rigmark) · [RigMark Quality](https://github.com/alexellis/rigmark-quality)
