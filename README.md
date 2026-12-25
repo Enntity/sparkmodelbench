@@ -96,16 +96,17 @@ Protocol 5 also measures the energy each lane uses and how hot the Sparks get. A
 
 The runner reads each Spark's power every second. `CARD.md` and `result.json` then show the average watts and energy of every lane that finished. Lanes that mainly write also get joules per 1,000 output tokens: `decode`, `concurrency`, `sessions`, `pacing`, `c4` and `quality`. That figure is left out when any request broke off or did not report its tokens. A lane counts from start to finish, so prompt reading, warm-up rounds and pauses between requests are included. `power.json` keeps the raw readings without host names.
 
-Only system-wide power counts towards the score. There are two ways to read it:
+Only system-wide power counts towards the score. Every Spark has a sensor for it, but DGX OS leaves it off. Turn it on once on each Spark, and again after a restart:
 
-- **At the wall**, with no driver. Plug the Sparks into meters that report watts, such as smart plugs, and add `--power-meter` with a command that prints one meter's watts and exits. Repeat it until every Spark is covered, and leave switches and screens off those meters. For a Shelly plug:
+    scp lanes/power_sensor.py spark2:
+    ssh -t spark2 sudo python3 power_sensor.py on
 
-      --power-meter "curl -sm 5 'http://192.168.1.50/rpc/Switch.GetStatus?id=0' | jq .apower"
+There is nothing to install. The helper attaches Linux's own `uio` module, which ships with DGX OS, to the memory page where the firmware keeps its power readings. The benchmark opens that page for reading only and changes no setting. `sudo python3 power_sensor.py off`, or a restart, undoes it. The helper stops without changing anything if the firmware's own tables do not list the reading where it expects it.
 
-  The command runs on the benchmark machine and is never saved. A wall reading includes the power supply's loss, so it can cost a run a little but never flatter it.
-- **Whole system** uses a driver that exposes the Spark's `sys_total` sensor on every node: [spark_hwmon](https://github.com/antheas/spark_hwmon) or [dgx-spark-power-control](https://github.com/christopherowen/dgx-spark-power-control).
+- **Already running a power driver?** Leave it. The runner uses [spark_hwmon](https://github.com/antheas/spark_hwmon) or [dgx-spark-power-control](https://github.com/christopherowen/dgx-spark-power-control) when one is loaded. They show the same sensor.
+- **No such sensor?** Some other GB10 machines do not make it available. Put them on wall meters instead, and add `--power-meter` with a command that prints one meter's watts and exits. Repeat it until every machine is covered. A wall reading includes the power supply's loss, so it can cost a run a little but never flatter it.
 
-With neither, the runner records **GPU only** power from `nvidia-smi`. It leaves out the CPU, memory, network and power supply, so it is shown but earns no points. Never compare it with a system-wide figure.
+With neither, the runner records **GPU only** power from `nvidia-smi`. An idle Spark that drew 30 W in total showed 4 W there. It leaves out the CPU, memory, network and power supply, so it is shown but earns no points. Never compare it with a system-wide figure.
 
 The run stops before the first lane if a Spark or meter gives no reading. A lane shows no energy if readings stop for more than 10 seconds during it, or if the meters read less than the Sparks' own sensors.
 

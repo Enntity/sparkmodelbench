@@ -142,7 +142,7 @@ def main():
                    help="measure energy and heat per lane (up to 6 SparkIndex points): a Spark that serves the model, "
                         "as an ssh name or 'local' (repeat for every one)")
     p.add_argument("--power-meter", action="append", default=[], metavar="COMMAND",
-                   help="read system-wide power from a wall meter, no driver needed: a command run here that prints watts "
+                   help="read system-wide power from a wall meter instead of the Sparks' own sensors: a command run here that prints watts "
                         "and exits (repeat until the meters cover every --power-node Spark)")
     args = p.parse_args()
     if args.power_meter and not args.power_node:
@@ -198,8 +198,8 @@ def main():
     if not args.power_node and {"decode", "concurrency"} & set(selected_lanes):
         print("note: without --power-node this run earns none of the 6 energy points", file=sys.stderr)
     if power and power.scope == "gpu":
-        print("note: only GPU power can be read here. The 6 energy points need system-wide power: add --power-meter, "
-              "or load a power driver on every Spark", file=sys.stderr)
+        print("note: only GPU power can be read here. The 6 energy points need system-wide power: run "
+              "'sudo python3 power_sensor.py on' on every Spark (see the README)", file=sys.stderr)
     out.mkdir(parents=True, exist_ok=False)
     outlive_console(out.with_name(out.name + ".log"))
     trial = args.trial or secrets.token_hex(12)

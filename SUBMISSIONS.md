@@ -35,7 +35,7 @@ Add these fields alongside the [precision and hardware metadata](README.md#submi
 
 ### Energy and heat (up to 6 points)
 
-Energy is measured, so it is accepted only from the receipt: run with [`--power-node`](README.md#measure-energy-and-heat) once per Spark and submit `result.json` and `power.json` unedited. The number of Sparks measured must match `tp_tier`. Only system-wide power scores: add `--power-meter` for wall meters, which need no driver, or load a power driver on every Spark. The board labels every figure **at the wall**, **whole system** or **GPU only**. GPU temperature and time slowed by heat come from the same receipt.
+Energy is measured, so it is accepted only from the receipt: run with [`--power-node`](README.md#measure-energy-and-heat) once per Spark and submit `result.json` and `power.json` unedited. The number of Sparks measured must match `tp_tier`. Only system-wide power scores: [turn on each Spark's own sensor](README.md#measure-energy-and-heat) first. The board labels every figure **at the wall**, **whole system** or **GPU only**. GPU temperature and time slowed by heat come from the same receipt.
 
 [How it scores](README.md#measure-energy-and-heat). A run without system-wide power is valid, but earns none of these points.
 

@@ -3,16 +3,19 @@
 
 SparkIndex scores the energy per output token of ``decode`` and ``concurrency``, less the share of time slowed by heat.
 
-Only system-wide power scores. It comes from wall meters (``--power-meter``, no driver needed) or from
-the ``sys_total`` hwmon channel of a Spark power driver (spark_hwmon or dgx-spark-power-control).
-A wall meter also counts the power supply's loss, so it can never flatter a run. With neither, the
-reading is nvidia-smi's GPU power, which leaves out the CPU, memory, network and power supply.
+Only system-wide power scores. It comes from the Spark's own sensor, which ``power_sensor.py`` turns
+on with stock DGX OS, or from a power driver that already shows that sensor as the ``sys_total`` hwmon
+channel (spark_hwmon or dgx-spark-power-control). A wall meter (``--power-meter``) also works. It counts
+the power supply's loss, so it can never flatter a run. With none of these, the reading is nvidia-smi's
+GPU power, which leaves out the CPU, memory, network and power supply.
 
 GPU temperature and the time the GPU spent slowed by heat always come from nvidia-smi. They tell a
 slow engine from a hot Spark. A driver that lacks those counters only loses those two figures.
 """
 import json
 import math
+from pathlib import Path
+import shlex
 import subprocess
 import threading
 import time
@@ -26,8 +29,11 @@ SCRIPT = (
     "trap 'kill $h $w 2>/dev/null' EXIT; trap exit HUP INT TERM; "
     'p=; for l in /sys/class/hwmon/hwmon*/power*_label; do '
     '[ "$(cat "$l" 2>/dev/null)" = sys_total ] && p="${l%_label}_input"; done; '
-    'if [ -n "$p" ]; then while :; do echo "system $(cat "$p")" || exit; sleep 1; done; '
-    'else nvidia-smi --query-gpu=power.draw --format=csv,noheader,nounits -lms 1000 & w=$!; wait $w; fi'
+    'if [ -n "$p" ]; then while :; do echo "system $(cat "$p")" || exit; sleep 1; done; else '
+    f's={shlex.quote((Path(__file__).parent / "power_sensor.py").read_text())}; '
+    # Once the sensor has answered, a reader that stops must not turn into a GPU-only one.
+    'if [ "$(python3 -c "$s" check 2>/dev/null)" ]; then python3 -c "$s" read & w=$!; wait $w; '
+    'else nvidia-smi --query-gpu=power.draw --format=csv,noheader,nounits -lms 1000 & w=$!; wait $w; fi; fi'
 )
 
 
@@ -138,7 +144,7 @@ class PowerWatch:
                                "its command must print a number of watts and exit")
         if not self.meters and len(set(self.scopes)) > 1:
             raise RuntimeError("some Sparks report whole-system power and others only GPU power; "
-                               "use wall meters, or load a power driver on all of them or none")
+                               "turn on the power sensor on all of them or none")
 
     def record(self, lane, started, ended, row, out):
         """Keep the lane's window and return its energy, or say why there is none."""

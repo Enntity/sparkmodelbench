@@ -2015,6 +2015,68 @@ class EnergyTest(unittest.TestCase):
             script = SCRIPT.replace("/sys/class/hwmon", tmp).replace("sleep 1", "exit").replace("nvidia-smi", "true")
             self.assertEqual(subprocess.run(["sh", "-c", script], capture_output=True, text=True).stdout, "system 2000000\n")
 
+    def fake_spark(self, tmp, milliwatts=151250, page_size=4096, listed=0x300):
+        """The files a Spark shows once its sensor is on: a page that starts part-way into the mapped area."""
+        import mmap
+        from lanes import power_sensor
+
+        spark = tmp / "devices/NVDA8800:00"
+        for number, address in ((0, 0x05170000), (1, power_sensor.PAGE)):
+            area = spark / f"uio/uio7/maps/map{number}"
+            area.mkdir(parents=True)
+            start = address // page_size * page_size
+            for name, value in (("addr", start), ("offset", address - start), ("size", 65536)):
+                (area / name).write_text(f"{value:#x}\n")
+        page = bytearray(b"\xff" * 65536)
+        at = power_sensor.PAGE % page_size + 0x300
+        page[at:at + 4] = milliwatts.to_bytes(4, "little")
+        for name in ("dev", "driver", "tables"):
+            (tmp / name).mkdir()
+        (tmp / "dev/uio7").write_bytes(b"\xff" * mmap.PAGESIZE + page)
+        (tmp / "tables/DSDT").write_bytes(b"..SPBM_TE_SYS_TOTAL_TELEMETRY_OFFSET\0\x0b" + listed.to_bytes(2, "little") + b"..")
+        return {"DEVICES": str(tmp / "devices"), "DRIVER": str(tmp / "driver"), "TABLES": str(tmp / "tables"), "NODES": str(tmp / "dev")}
+
+    def test_the_built_in_sensor_is_read_without_a_driver(self):
+        from lanes import power_sensor
+        for page_size in (4096, 65536):
+            with tempfile.TemporaryDirectory() as tmp:
+                paths = self.fake_spark(Path(tmp), page_size=page_size)
+                script = SCRIPT.replace("sleep 1", "exit").replace("time.sleep(1)", "sys.exit()").replace("/sys/class/hwmon", tmp)
+                for name, value in paths.items():
+                    script = script.replace(f'"{getattr(power_sensor, name)}"', f'"{value}"')
+                script = script.replace("nvidia-smi", "echo 40.0; true")
+                run = lambda: subprocess.run(["sh", "-c", script], capture_output=True, text=True).stdout.splitlines()
+                self.assertEqual([line for line in run() if line.startswith("system")], ["system 151250000"])
+                # Off, the reading is nvidia-smi's.
+                (Path(tmp) / "devices/NVDA8800:00/uio/uio7/maps/map1/addr").write_text("0x0\n")
+                self.assertFalse([line for line in run() if line.startswith("system")])
+
+    def test_turning_the_sensor_on_changes_nothing_it_cannot_vouch_for(self):
+        from lanes import power_sensor
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spark = tmp / "devices/NVDA8800:00"
+            with mock.patch.multiple(power_sensor, **self.fake_spark(tmp)), mock.patch("lanes.power_sensor.subprocess.run") as modprobe:
+                self.assertEqual(power_sensor.turn_on(), "on: this Spark draws 151.2 W")
+                modprobe.assert_called_once_with(["modprobe", "uio_pdrv_genirq"], check=True)
+                self.assertEqual(((tmp / "driver/bind").read_text(), (spark / "driver_override").read_text()), ("NVDA8800:00", "driver"))
+                self.assertEqual((tmp / "dev/uio7").stat().st_mode & 0o777, 0o444)
+                (spark / "driver").symlink_to(tmp / "driver")
+                self.assertEqual(power_sensor.turn_off(), "off")
+                self.assertEqual(modprobe.call_args.args[0][:2], ["modprobe", "-r"])
+                self.assertEqual(((tmp / "driver/unbind").read_text(), (spark / "driver_override").read_text()), ("NVDA8800:00", "\n"))
+                (spark / "driver").unlink()
+                (tmp / "spbm").mkdir()
+                (spark / "driver").symlink_to(tmp / "spbm")
+                self.assertEqual(power_sensor.turn_on(), "the spbm driver already reads this sensor")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            with mock.patch.multiple(power_sensor, **self.fake_spark(tmp, listed=0x304)), mock.patch("lanes.power_sensor.subprocess.run") as modprobe:
+                with self.assertRaisesRegex(RuntimeError, "nothing was changed"):
+                    power_sensor.turn_on()
+                modprobe.assert_not_called()
+                self.assertFalse((tmp / "driver/bind").exists())
+
     def test_a_run_records_energy_beside_untouched_lanes(self):
         root = Path(__file__).resolve().parent
         with _MockProtocol5Server() as srv, tempfile.TemporaryDirectory() as tmp:

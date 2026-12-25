@@ -59,6 +59,7 @@ WORKLOAD_FILES = [
     "lanes/__init__.py",
     "lanes/controls.py",
     "lanes/energy.py",
+    "lanes/power_sensor.py",
     "lanes/correctness/__init__.py",
     "lanes/correctness/fidelity.py",
     "lanes/correctness/determinism.py",
