@@ -10,7 +10,7 @@ GROUPS = (
     {
         "id": "correctness",
         "label": "Correctness & Fidelity",
-        "exposes": "Weight/math fidelity (prompt NLL), 0.0-ULP batch & prefix invariance, and stock sampling vs. temp=0 enforcement",
+        "exposes": "Weight/math fidelity (prompt NLL), batch & prefix invariance at temp=0, and stock sampling",
         "lanes": ("fidelity", "determinism", "sampling", "bos_sink"),
     },
     {
@@ -22,7 +22,7 @@ GROUPS = (
     {
         "id": "smoothness",
         "label": "Pacing & Smoothness",
-        "exposes": "Interactive ITL p99, freeze gaps, jitter, SLO goodput, and prefill-decode interference",
+        "exposes": "Interactive stream-gap p99, long pauses, jitter, SLO goodput, and prefill-decode interference",
         "lanes": ("pacing", "prefill_stall", "c4"),
     },
     {
@@ -58,6 +58,7 @@ WORKLOAD_FILES = [
     "leaderboard/capability_profiles.json",
     "lanes/__init__.py",
     "lanes/controls.py",
+    "lanes/stream.py",
     "lanes/energy.py",
     "lanes/power_sensor.py",
     "lanes/correctness/__init__.py",

@@ -118,11 +118,11 @@ def _sessions_weighted(sessions):
         agg = row.get("aggregate_tokens_s")
         comp = row.get("completion_rate")
         fair = row.get("fairness")
-        itl = row.get("itl_p99_ms")
+        gap = row.get("gap_p99_ms")
         if agg is not None and comp is not None:
             fair_mult = (0.85 + 0.15 * min(1.0, max(0.0, fair))) if fair is not None else 1.0
-            itl_mult = (0.85 + 0.15 * min(1.0, 150.0 / max(itl, 50.0))) if itl is not None else 1.0
-            parts.append(agg * max(0.0, min(1.0, comp)) * fair_mult * itl_mult * w)
+            gap_mult = (0.85 + 0.15 * min(1.0, 150.0 / max(gap, 50.0))) if gap is not None else 1.0
+            parts.append(agg * max(0.0, min(1.0, comp)) * fair_mult * gap_mult * w)
             weights.append(w)
     if not weights:
         return None
@@ -356,23 +356,19 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None, task_re
 
     det = metrics.get("determinism") or {}
     if det and det.get("prompts"):
-        rep = float(det.get("repeat_exact_rate") or 0.0)
-        bat = float(det.get("batch_invariant_rate") or 0.0)
-        if det.get("prefix_invariant_rate") is not None:
-            p_det = 1.0 * rep + 1.5 * bat + 1.5 * float(det["prefix_invariant_rate"])
-        else:
-            p_det = 1.5 * rep + 2.5 * bat
+        # Shares of every pair sent: one the engine's counters cannot verify is no mismatch, but earns nothing.
+        p_det = (1.0 * det["repeat_exact_passed"] / det["prompts"]
+                 + 1.5 * det["batch_invariant_passed"] / max(det.get("batch_invariant_total") or 0, 1)
+                 + 1.5 * (det.get("prefix_invariant_passed") or 0) / max(det.get("prefix_invariant_total") or 0, 1))
     else:
         p_det = 0.0
 
     smp = metrics.get("sampling") or {}
     if smp:
-        contract_pts = (0.5 if smp.get("temp0_honored") else 0.0) + (0.5 if smp.get("sampled_diverse") else 0.0)
+        contract_pts = (0.5 if smp.get("temp0_repeats") else 0.0) + (0.5 if smp.get("sampled_diverse") else 0.0)
         smp_w = _sampling_weighted(smp)
         best_smp = fam.get("best_sampling_weighted") or smp_w
         tps_pts = 2.0 * min(1.0, smp_w / max(best_smp, 1e-6)) if (smp_w and best_smp) else 0.0
-        if not smp.get("temp0_honored"):
-            tps_pts *= 0.5
         p_sampling = contract_pts + tps_pts
     else:
         p_sampling = 0.0
@@ -420,8 +416,10 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None, task_re
     if ps and not ps.get("skip"):
         p99 = ps.get("decode_p99_stall_s")
         probe_p50 = ps.get("probe_ttft_p50_s")
-        stall_dec_pts = 2.0 * min(1.0, 0.25 / max(p99, 0.05)) if p99 is not None else 0.0
-        stall_probe_pts = 2.0 * min(1.0, 0.50 / max(probe_p50, 0.05)) if probe_p50 is not None else 0.0
+        # Each half counts only for the share of streams that were running and of short requests that were answered.
+        overlap, answered = float(ps.get("decode_overlap_rate") or 0.0), float(ps.get("probe_answer_rate") or 0.0)
+        stall_dec_pts = 2.0 * min(1.0, 0.25 / max(p99, 0.05)) * overlap if p99 is not None else 0.0
+        stall_probe_pts = 2.0 * min(1.0, 0.50 / max(probe_p50, 0.05)) * answered if probe_p50 is not None else 0.0
         p_stall = stall_dec_pts + stall_probe_pts
     else:
         p_stall = 0.0
@@ -429,11 +427,11 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None, task_re
     pc = metrics.get("pacing") or {}
     if pc and pc.get("measured_requests"):
         gp = float(pc.get("goodput_rate") or 0.0)
-        itl = pc.get("itl_p99_ms")
+        gap = pc.get("gap_p99_ms")
         sm = float(pc.get("smooth_share") or 0.0)
         fr = float(pc.get("fairness") or 0.0)
-        itl_pts = 1.5 * min(1.0, 25.0 / max(itl, 5.0)) if itl is not None else 0.0
-        p_pacing = 1.5 * min(1.0, max(0.0, gp)) + itl_pts + 0.5 * min(1.0, max(0.0, sm)) + 0.5 * min(1.0, max(0.0, fr))
+        gap_pts = 1.5 * min(1.0, 25.0 / max(gap, 5.0)) if gap is not None else 0.0
+        p_pacing = 1.5 * min(1.0, max(0.0, gp)) + gap_pts + 0.5 * min(1.0, max(0.0, sm)) + 0.5 * min(1.0, max(0.0, fr))
     else:
         p_pacing = 0.0
     p_c4 = c4_wall_pts + c4_gap_pts + c4_comp_pts + p_stall + p_pacing
@@ -885,9 +883,9 @@ def load_and_validate_run(run_dir: Path):
                     "completion_rate": _round(row.get("completion_rate"), 4),
                     "ttft_p50_s": _round(row.get("ttft_p50_s"), 3),
                     "ttft_p95_s": _round(row.get("ttft_p95_s"), 3),
-                    "itl_p50_ms": _round(row.get("itl_p50_ms"), 2),
-                    "itl_p95_ms": _round(row.get("itl_p95_ms"), 2),
-                    "itl_p99_ms": _round(row.get("itl_p99_ms"), 2),
+                    "gap_p50_ms": _round(row.get("gap_p50_ms"), 2),
+                    "gap_p95_ms": _round(row.get("gap_p95_ms"), 2),
+                    "gap_p99_ms": _round(row.get("gap_p99_ms"), 2),
                     "max_gap_s": _round(row.get("max_gap_s"), 4),
                     "jitter_ratio": _round(row.get("jitter_ratio"), 2),
                     "smooth_share": _round(row.get("smooth_share"), 4),
@@ -935,7 +933,8 @@ def load_and_validate_run(run_dir: Path):
             "repeat_exact_rate": _round(det_lane.get("repeat_exact_rate"), 4),
             "batch_invariant_rate": _round(det_lane.get("batch_invariant_rate"), 4),
             "prefix_invariant_rate": _round(det_lane.get("prefix_invariant_rate"), 4),
-            "batch_invariant": bool(det_lane.get("batch_invariant", False)),
+            "batch_invariant": det_lane.get("batch_invariant"),
+            "outcomes": det_lane.get("outcomes"),
             "wall_s": _round(det_lane.get("wall_s"), 2),
         }
 
@@ -973,6 +972,15 @@ def load_and_validate_run(run_dir: Path):
             prefill_stall_summary = {
                 "decode_streams": ps_lane.get("decode_streams"),
                 "prefill_depth": ps_lane.get("prefill_depth"),
+                "repeats": ps_lane.get("repeats"),
+                "valid_repeats": ps_lane.get("valid_repeats"),
+                "why_not": ps_lane.get("why_not"),
+                "decode_overlap_rate": _round(ps_lane.get("decode_overlap_rate"), 4),
+                "probes_sent": ps_lane.get("probes_sent"),
+                "probes_answered": ps_lane.get("probes_answered"),
+                "probe_answer_rate": _round(ps_lane.get("probe_answer_rate"), 4),
+                "cold_prompt_tokens": ps_lane.get("cold_prompt_tokens"),
+                "cold_verified": bool(ps_lane.get("cold_verified", False)),
                 "decode_p99_stall_s": _round(ps_lane.get("decode_p99_stall_s"), 4),
                 "decode_max_stall_s": _round(ps_lane.get("decode_max_stall_s"), 4),
                 "probe_ttft_p50_s": _round(ps_lane.get("probe_ttft_p50_s"), 4),
@@ -994,10 +1002,16 @@ def load_and_validate_run(run_dir: Path):
             "short_ttft_p95_s": _round(pc_lane.get("short_ttft_p95_s"), 4),
             "long_ttft_p95_s": _round(pc_lane.get("long_ttft_p95_s"), 4),
             "smooth_budget_ms": pc_lane.get("smooth_budget_ms"),
-            "itl_p50_ms": _round(pc_lane.get("itl_p50_ms"), 2),
-            "itl_p95_ms": _round(pc_lane.get("itl_p95_ms"), 2),
-            "itl_p99_ms": _round(pc_lane.get("itl_p99_ms"), 2),
+            "gap_p50_ms": _round(pc_lane.get("gap_p50_ms"), 2),
+            "gap_p95_ms": _round(pc_lane.get("gap_p95_ms"), 2),
+            "gap_p99_ms": _round(pc_lane.get("gap_p99_ms"), 2),
             "max_gap_s": _round(pc_lane.get("max_gap_s"), 4),
+            "long_pause_s": pc_lane.get("long_pause_s"),
+            "long_pause_share": _round(pc_lane.get("long_pause_share"), 4),
+            "answer_requests": pc_lane.get("answer_requests"),
+            "answer_ttft_p95_s": _round(pc_lane.get("answer_ttft_p95_s"), 4),
+            "answer_gap_p99_ms": _round(pc_lane.get("answer_gap_p99_ms"), 2),
+            "max_send_delay_s": _round(pc_lane.get("max_send_delay_s"), 3),
             "jitter_ratio": _round(pc_lane.get("jitter_ratio"), 2),
             "smooth_share": _round(pc_lane.get("smooth_share"), 4),
             "fairness": _round(pc_lane.get("fairness"), 4),
@@ -1032,7 +1046,7 @@ def load_and_validate_run(run_dir: Path):
         sampling_summary = {
             "temperature": smp_lane.get("temperature"),
             "top_p": smp_lane.get("top_p"),
-            "temp0_honored": bool(smp_lane.get("temp0_honored", False)),
+            "temp0_repeats": bool(smp_lane.get("temp0_repeats", False)),
             "sampled_diverse": bool(smp_lane.get("sampled_diverse", False)),
             "decode_tokens_s": _round(smp_lane.get("decode_tokens_s"), 2),
             "concurrency": smp_lane.get("concurrency") or {},

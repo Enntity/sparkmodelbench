@@ -296,7 +296,7 @@ def main():
             elif lane == "prefill_stall":
                 sum_ps, raw_ps = run_prefill_stall(
                     base, args.model, key, meta.get("context_limit"), args.effort,
-                    PLAN["prefill_stall"], salt=trial, portable=args.portable,
+                    PLAN["prefill_stall"], prompts["prefill_unit"], portable=args.portable,
                 )
                 write(out / "prefill_stall.json", raw_ps)
                 result["lanes"][lane] = sum_ps

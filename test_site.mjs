@@ -432,7 +432,7 @@ test("new Protocol 5 columns (32/64 concurrent, 64 sessions, computer use, deter
       computer_use: { passed: 16, total: 18, pass_rate: 0.8889 },
       determinism: { prompts: 4, batch_invariant_rate: 1.0, batch_invariant: true },
       prefill_stall: { decode_p99_stall_s: 0.85, probe_ttft_p50_s: 1.2 },
-      pacing: { itl_p99_ms: 42.5, goodput_rate: 0.98, fairness: 0.97 },
+      pacing: { gap_p99_ms: 42.5, goodput_rate: 0.98, fairness: 0.97 },
       kv_retention: { cache_hit_rate: 0.96, replay_speedup_median: 18 },
       compliance: { passed: 10, total: 10, pass_rate: 1.0 },
     },
@@ -445,7 +445,7 @@ test("new Protocol 5 columns (32/64 concurrent, 64 sessions, computer use, deter
       computer_use: { passed: 9, total: 18, pass_rate: 0.5 },
       determinism: { prompts: 4, batch_invariant_rate: 0.5, batch_invariant: false },
       prefill_stall: { decode_p99_stall_s: 3.4, probe_ttft_p50_s: 6.0 },
-      pacing: { itl_p99_ms: 195.0, goodput_rate: 0.45, fairness: 0.72 },
+      pacing: { gap_p99_ms: 195.0, goodput_rate: 0.45, fairness: 0.72 },
       kv_retention: { cache_hit_rate: 0.25, replay_speedup_median: 1.4 },
       compliance: { passed: 6, total: 10, pass_rate: 0.6 },
     },
@@ -457,7 +457,7 @@ test("new Protocol 5 columns (32/64 concurrent, 64 sessions, computer use, deter
   assert.equal(cellText(fullRow, "computer_use"), "16/18");
   assert.equal(cellText(fullRow, "determinism"), "100%");
   assert.equal(cellText(fullRow, "prefill_stall"), "0.85 s");
-  assert.equal(cellText(fullRow, "pacing_itl"), "42.5");
+  assert.equal(cellText(fullRow, "pacing_gap"), "42.5");
   assert.equal(cellText(fullRow, "kv_retention"), "96%");
   assert.equal(cellText(fullRow, "c32_agg"), "520.0");
   assert.equal(cellText(fullRow, "c64_agg"), "740.0");

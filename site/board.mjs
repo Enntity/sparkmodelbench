@@ -7,7 +7,7 @@ export const COLUMN_GROUPS = [
   { id: "overall", label: "", about: "SparkIndex 3.0 composite score" },
   { id: "correctness", label: "Correctness", about: "Weight/math fidelity (prompt NLL) and batch-invariant determinism" },
   { id: "agents", label: "Agents", about: "End-to-end tool-calling agent tasks and high-res GUI computer use" },
-  { id: "smoothness", label: "Smoothness", about: "Poisson ITL p99 pacing, 131K prefill tail stalls, and staggered C4" },
+  { id: "smoothness", label: "Smoothness", about: "Stream gaps under mixed traffic, 131K prefill tail stalls, and staggered C4" },
   { id: "concurrency", label: "Concurrency", about: "Single-stream decode, C8/C32/C64 bursts, and 64 multi-turn long sessions" },
   { id: "context", label: "Long context", about: "Cold prefill speed, 16K–1M 2-hop recall, and multi-session KV retention" },
   { id: "compliance", label: "API", about: "Verified OpenAI & agent API compliance" },
@@ -24,7 +24,7 @@ export const COLUMNS = [
   { key: "quality", group: "agents", field: "tasks", part: "quality", about: "Agent tasks passed", label: "Tasks", unit: "passed", value: (e) => part(e.tasks, e.tasksOf), show: (e) => `${e.tasks}/${e.tasksOf}` },
   { key: "computer_use", group: "agents", field: "computer_use", part: "computer_use", award: "Best computer use", about: "High-res UI grounding, multi-step GUI agent loops and concurrent vision", label: "Computer use", unit: "passed", mark: true, value: (e) => part(e.cuPassed, e.cuTotal), show: (e) => `${e.cuPassed}/${e.cuTotal}` },
   // 3. Pacing & Smoothness
-  { key: "pacing_itl", group: "smoothness", part: "c4", award: "Smoothest stream", about: "Inter-token p99 latency under Poisson mixed arrivals", label: "ITL p99", unit: "ms", lower: true, mark: true, value: (e) => e.itlP99, show: (e) => one(e.itlP99) },
+  { key: "pacing_gap", group: "smoothness", part: "c4", award: "Smoothest stream", about: "p99 pause between two pieces of streamed text under mixed traffic. One piece can hold several tokens", label: "Stream gap", unit: "p99 ms", lower: true, mark: true, value: (e) => e.gapP99, show: (e) => one(e.gapP99) },
   { key: "prefill_stall", group: "smoothness", part: "c4", award: "Lowest stall", about: "Decode p99 stall during a cold 131K prefill", label: "Prefill stall", unit: "p99 s", lower: true, mark: true, value: (e) => e.stallP99, show: (e) => seconds(e.stallP99) },
   { key: "c4_wall", group: "smoothness", field: "four", part: "c4", award: "Fastest 4 at once", about: "Time to finish four 16K prompts that arrive a second apart", label: "4 at once", unit: "seconds", lower: true, mark: true, value: (e) => e.four, show: (e) => seconds(e.four) },
   // 4. Concurrency & Throughput

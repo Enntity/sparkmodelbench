@@ -1,32 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Interactive pacing & smoothness benchmark: Poisson mixed-arrival ITL, jitter, freeze gaps, and goodput."""
+"""Interactive pacing & smoothness benchmark: Poisson mixed-arrival stream gaps, jitter, freezes, and goodput.
+
+A stream gap is the pause between two pieces of streamed text, as a client sees it. One piece can hold
+several tokens, so this is not the time per token. Gaps cover reasoning and answer together; the answer's
+own first text and gaps are reported beside them.
+"""
 import concurrent.futures
-import json
 import math
 import random
 from statistics import median
 import time
-import urllib.error
-import urllib.request
 
-from lanes.controls import chat_params
+from lanes.stream import percentile, stream_chat
 
 
-def percentile(values, pct):
-    if not values:
-        return None
-    s = sorted(values)
-    idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
-    return s[idx]
-
-
-def summarise_itl(gaps_s, smooth_budget_s=0.050):
-    """Compute inter-token latency (ITL) smoothness metrics from inter-chunk gaps in seconds."""
+def summarise_gaps(gaps_s, smooth_budget_s=0.050):
+    """Summarise the pauses, in seconds, between the pieces of text a client received."""
     if not gaps_s:
         return {
-            "itl_p50_ms": None,
-            "itl_p95_ms": None,
-            "itl_p99_ms": None,
+            "gap_p50_ms": None,
+            "gap_p95_ms": None,
+            "gap_p99_ms": None,
             "max_gap_s": None,
             "jitter_ratio": None,
             "smooth_share": None,
@@ -37,9 +31,9 @@ def summarise_itl(gaps_s, smooth_budget_s=0.050):
     mx = max(gaps_s)
     smooth = sum(1 for g in gaps_s if g <= smooth_budget_s) / len(gaps_s)
     return {
-        "itl_p50_ms": round(p50 * 1000.0, 2),
-        "itl_p95_ms": round(p95 * 1000.0, 2),
-        "itl_p99_ms": round(p99 * 1000.0, 2),
+        "gap_p50_ms": round(p50 * 1000.0, 2),
+        "gap_p95_ms": round(p95 * 1000.0, 2),
+        "gap_p99_ms": round(p99 * 1000.0, 2),
         "max_gap_s": round(mx, 4),
         "jitter_ratio": round(p99 / max(p50, 0.001), 2),
         "smooth_share": round(smooth, 4),
@@ -71,57 +65,6 @@ def _make_prompt(seed, idx, is_long, long_tokens):
     return f"Interactive turn {idx} ({pad}): write a clean numbered checklist of best practices."
 
 
-def _stream_paced_request(base, model, key, prompt, max_tokens, seed, effort, portable, smooth_budget_s=0.050, timeout=600):
-    body = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": max_tokens,
-        "stream": True,
-        "stream_options": {"include_usage": True},
-        **chat_params(thinking=False, effort=effort, temperature=0, top_p=1, seed=seed, portable=portable),
-    }
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = "Bearer " + key
-    req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(body).encode("utf-8"), headers=headers)
-    t0 = time.monotonic()
-    times = []
-    usage = {}
-    finish_reason = None
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        for raw in resp:
-            if not raw.startswith(b"data:"):
-                continue
-            val = raw[5:].strip()
-            if val == b"[DONE]":
-                break
-            obj = json.loads(val)
-            if obj.get("error"):
-                raise RuntimeError(str(obj["error"])[:200])
-            if obj.get("usage"):
-                usage = obj["usage"]
-            for choice in obj.get("choices", []):
-                delta = choice.get("delta") or {}
-                if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning"):
-                    times.append(time.monotonic())
-                if choice.get("finish_reason"):
-                    finish_reason = choice["finish_reason"]
-    wall = time.monotonic() - t0
-    ttft = (times[0] - t0) if times else None
-    gaps = [b - a for a, b in zip(times, times[1:])]
-    comp = int(usage.get("completion_tokens") or 0)
-    decode_s = max(wall - (ttft or 0.0), 1e-6)
-    return {
-        "ttft_s": round(ttft, 4) if ttft is not None else None,
-        "wall_s": round(wall, 3),
-        "completion_tokens": comp,
-        "decode_tokens_s": round(comp / decode_s, 2) if comp else 0.0,
-        "finish_reason": finish_reason,
-        "gaps_s": gaps,
-        **summarise_itl(gaps, smooth_budget_s=smooth_budget_s),
-    }
-
-
 def run_pacing(base, model, key, effort, settings, portable=False):
     """Run a seeded Poisson mixed-arrival workload to measure interactive pacing, smoothness, and SLO goodput."""
     seed = int(settings.get("seed", 20261224))
@@ -134,9 +77,10 @@ def run_pacing(base, model, key, effort, settings, portable=False):
     legacy_ttft = settings.get("slo_ttft_s")
     slo_short_ttft_s = float(settings.get("slo_short_ttft_s", legacy_ttft if legacy_ttft is not None else 1.0))
     slo_long_ttft_s = float(settings.get("slo_long_ttft_s", legacy_ttft if legacy_ttft is not None else 3.0))
-    slo_itl_p99_ms = float(settings.get("slo_itl_p99_ms", 60.0))
+    slo_gap_p99_ms = float(settings.get("slo_gap_p99_ms", 60.0))
     smooth_budget_ms = float(settings.get("smooth_budget_ms", 50.0))
     smooth_budget_s = smooth_budget_ms / 1000.0
+    long_pause_s = float(settings.get("long_pause_s", 0.5))
     timeout = int(settings.get("timeout_s", 600))
 
     # Build a deterministic Poisson arrival schedule over warmup_s + duration_s.
@@ -155,6 +99,7 @@ def run_pacing(base, model, key, effort, settings, portable=False):
     if not any(not is_w for _, _, _, is_w in arrivals):
         arrivals.append((idx, warmup_s, False, False))
 
+    prompts = [_make_prompt(seed, req_idx, is_long, long_tokens) for req_idx, _, is_long, _ in arrivals]
     start_epoch = time.monotonic()
 
     def worker(item):
@@ -162,54 +107,61 @@ def run_pacing(base, model, key, effort, settings, portable=False):
         wait = (start_epoch + offset_s) - time.monotonic()
         if wait > 0:
             time.sleep(wait)
-        prompt = _make_prompt(seed, req_idx, is_long, long_tokens)
+        sent_s = time.monotonic() - start_epoch
         try:
-            res = _stream_paced_request(
-                base, model, key, prompt, max_tokens, seed + req_idx, effort, portable,
-                smooth_budget_s=smooth_budget_s, timeout=timeout,
-            )
-            complete = bool(res["completion_tokens"] > 0 and res["finish_reason"] in ("stop", "length"))
+            res = stream_chat(base, model, key, prompts[req_idx], max_tokens, seed + req_idx, effort, portable, timeout)
             err = None
-        except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
-            res = {"ttft_s": None, "wall_s": None, "completion_tokens": 0, "decode_tokens_s": 0.0,
-                   "finish_reason": None, "gaps_s": [], **summarise_itl([], smooth_budget_s=smooth_budget_s)}
-            complete = False
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            res = {"ttft_s": None, "answer_ttft_s": None, "wall_s": None, "gaps_s": [], "answer_gaps_s": [],
+                   "finish_reason": None, "usage": {}}
             err = str(exc)[:200]
-        itl_p99 = res["itl_p99_ms"]
+        tokens = int(res["usage"].get("completion_tokens") or 0)
+        complete = bool(tokens > 0 and res["finish_reason"] in ("stop", "length"))
+        gaps = summarise_gaps(res["gaps_s"], smooth_budget_s=smooth_budget_s)
+        gap_p99 = gaps["gap_p99_ms"]
         ttft_budget = slo_long_ttft_s if is_long else slo_short_ttft_s
         slo_met = bool(
             complete
             and res["ttft_s"] is not None and res["ttft_s"] <= ttft_budget
-            and (itl_p99 is None or itl_p99 <= slo_itl_p99_ms)
+            and (gap_p99 is None or gap_p99 <= slo_gap_p99_ms)
         )
         return {
             "request": req_idx,
             "scheduled_s": round(offset_s, 3),
+            "sent_s": round(sent_s, 3),
             "is_long": is_long,
             "warmup": is_warmup,
             "complete": complete,
             "slo_met": slo_met,
             "error": err,
-            **{k: v for k, v in res.items() if k != "gaps_s"},
+            **{k: res[k] for k in ("ttft_s", "answer_ttft_s", "wall_s", "finish_reason")},
+            "completion_tokens": tokens,
+            "decode_tokens_s": round(tokens / max(res["wall_s"] - (res["ttft_s"] or 0.0), 1e-6), 2) if tokens else 0.0,
+            **gaps,
             "_gaps_s": res["gaps_s"],
+            "_answer_gaps_s": res["answer_gaps_s"],
         }
 
-    max_workers = min(64, max(4, len(arrivals)))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+    # One thread per request: with fewer, a slow engine would keep requests waiting in this client, unmeasured.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(arrivals)) as pool:
         rows = list(pool.map(worker, arrivals))
 
     measured = [r for r in rows if not r["warmup"]]
     all_gaps = [g for r in measured for g in r["_gaps_s"]]
+    answer_gaps = [g for r in measured for g in r["_answer_gaps_s"]]
+    answer_ttfts = [r["answer_ttft_s"] for r in measured if r["answer_ttft_s"] is not None]
+    streamed = [r for r in measured if r["ttft_s"] is not None]
+    paused = sum(1 for r in streamed if (r["max_gap_s"] or 0.0) > long_pause_s)
     ttfts = [r["ttft_s"] for r in measured if r["ttft_s"] is not None]
     short_ttfts = [r["ttft_s"] for r in measured if not r["is_long"] and r["ttft_s"] is not None]
     long_ttfts = [r["ttft_s"] for r in measured if r["is_long"] and r["ttft_s"] is not None]
     rates = [r["decode_tokens_s"] for r in measured if r["complete"] and r["decode_tokens_s"] > 0]
     completed = sum(1 for r in measured if r["complete"])
     slo_ok = sum(1 for r in measured if r["slo_met"])
-    itl_agg = summarise_itl(all_gaps, smooth_budget_s=smooth_budget_s)
+    gap_agg = summarise_gaps(all_gaps, smooth_budget_s=smooth_budget_s)
     wall = round(time.monotonic() - start_epoch, 2)
 
-    clean_rows = [{k: v for k, v in r.items() if k != "_gaps_s"} for r in rows]
+    clean_rows = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
     summary = {
         "rate_rps": rate_rps,
         "measured_requests": len(measured),
@@ -217,13 +169,19 @@ def run_pacing(base, model, key, effort, settings, portable=False):
         "goodput_rate": round(slo_ok / len(measured), 4) if measured else 0.0,
         "slo_short_ttft_s": slo_short_ttft_s,
         "slo_long_ttft_s": slo_long_ttft_s,
-        "slo_itl_p99_ms": slo_itl_p99_ms,
+        "slo_gap_p99_ms": slo_gap_p99_ms,
         "smooth_budget_ms": smooth_budget_ms,
         "ttft_p50_s": round(percentile(ttfts, 50), 4) if ttfts else None,
         "ttft_p95_s": round(percentile(ttfts, 95), 4) if ttfts else None,
         "short_ttft_p95_s": round(percentile(short_ttfts, 95), 4) if short_ttfts else None,
         "long_ttft_p95_s": round(percentile(long_ttfts, 95), 4) if long_ttfts else None,
-        **itl_agg,
+        **gap_agg,
+        "long_pause_s": long_pause_s,
+        "long_pause_share": round(paused / len(streamed), 4) if streamed else None,
+        "answer_requests": len(answer_ttfts),
+        "answer_ttft_p95_s": round(percentile(answer_ttfts, 95), 4) if answer_ttfts else None,
+        "answer_gap_p99_ms": round(percentile(answer_gaps, 99) * 1000.0, 2) if answer_gaps else None,
+        "max_send_delay_s": round(max(r["sent_s"] - r["scheduled_s"] for r in rows), 3),
         "fairness": jains_fairness(rates),
         "median_stream_tokens_s": round(median(rates), 2) if rates else None,
         "wall_s": wall,

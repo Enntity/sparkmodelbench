@@ -1175,6 +1175,116 @@ class _MockProtocol5Server:
         self._thread.join()
 
 
+class _StallServer:
+    """An engine that streams slowly enough to be interrupted, and misbehaves on request."""
+
+    long_chars, piece_s = 9000, 0.02  # what counts as the long prompt, and the time per piece of a decode stream
+
+    def __init__(self, first_text_s=0.0, long_s=0.0, long_blocks=False, refuse_long=False, refuse_after=0,
+                 refuse_decode=False, refuse_probes=False, refuse_one_probe=False, hang_probes=False, seats=None, count_long=None,
+                 cached_long=0, reasoning=0, freeze_s=0.0):
+        self.first_text_s, self.freeze_s, self.reasoning = first_text_s, freeze_s, reasoning
+        self.long_s, self.long_blocks, self.count_long, self.cached_long = long_s, long_blocks, count_long, cached_long
+        self.refuse_long, self.refuse_after = refuse_long, refuse_after
+        self.refuse = {"decode": refuse_decode, "probe": refuse_probes}
+        self.refuse_one_probe, self.hang_probes = refuse_one_probe, hang_probes
+        self.seats = threading.Semaphore(seats) if seats else None
+        self.free = threading.Event()
+        self.free.set()
+        self.closing = threading.Event()
+        self.lock = threading.Lock()
+        self.now = self.most_at_once = self.long_seen = 0
+
+    def __enter__(self):
+        outer = self
+
+        class Endpoint(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                prompt = body["messages"][0]["content"]
+                kind = ("long" if len(prompt) > outer.long_chars else "decode" if prompt.startswith("Background decode")
+                        else "probe" if prompt.startswith("probe-") else "other")
+                with outer.lock:
+                    outer.now += 1
+                    outer.most_at_once = max(outer.most_at_once, outer.now)
+                    outer.long_seen += kind == "long"
+                    refuse = outer.refuse.get(kind) or (kind == "long" and outer.refuse_long
+                                                        and outer.long_seen > outer.refuse_after)
+                    if kind == "probe" and outer.refuse_one_probe:
+                        refuse, outer.refuse_one_probe = True, False
+                try:
+                    if refuse:
+                        raw = b'{"error": "prompt is too long"}'
+                        self.send_response(400)
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
+                    if kind == "probe" and outer.hang_probes:
+                        outer.closing.wait(5)
+                        return
+                    self.stream(kind, prompt, body["max_tokens"])
+                except OSError:
+                    pass
+                finally:
+                    with outer.lock:
+                        outer.now -= 1
+
+            def stream(self, kind, prompt, max_tokens):
+                seat = outer.seats if kind == "decode" else None
+                if seat:
+                    seat.acquire()
+                try:
+                    self.send_response(200)
+                    self.end_headers()
+                    if kind == "long":
+                        if outer.long_blocks:
+                            outer.free.clear()
+                        time.sleep(outer.long_s)
+                        outer.free.set()
+                    time.sleep(outer.first_text_s)
+                    for i in range(max_tokens if kind == "decode" else min(max_tokens, 4)):
+                        if kind == "decode":
+                            outer.free.wait(5)
+                            time.sleep(outer.piece_s)
+                        elif i == outer.reasoning:
+                            time.sleep(outer.freeze_s)
+                        field = "reasoning_content" if i < outer.reasoning else "content"
+                        self.event({"choices": [{"delta": {field: "x "}}]})
+                    tokens = len(prompt.split())
+                    if kind == "long" and outer.count_long:
+                        tokens = outer.count_long
+                    self.event({"choices": [{"delta": {}, "finish_reason": "length"}], "usage": {
+                        "prompt_tokens": tokens, "completion_tokens": 4,
+                        "prompt_tokens_details": {"cached_tokens": outer.cached_long if kind == "long" else 0}}})
+                    self.wfile.write(b"data: [DONE]\n\n")
+                finally:
+                    if seat:
+                        seat.release()
+
+            def event(self, obj):
+                self.wfile.write(b"data: " + json.dumps(obj).encode() + b"\n\n")
+                self.wfile.flush()
+
+            def log_message(self, *args):
+                pass
+
+        class Server(ThreadingHTTPServer):
+            request_queue_size = 512
+            daemon_threads = True
+            block_on_close = False
+
+        self._server = Server(("127.0.0.1", 0), Endpoint)
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self._server.server_port}"
+        return self
+
+    def __exit__(self, *args):
+        self.closing.set()
+        self._server.shutdown()
+        self._server.server_close()
+
+
 def _assert_explicit_controls(tc, captured_requests):
     chat_reqs = [b for p, b in captured_requests if p == "/v1/chat/completions"]
     tc.assertTrue(len(chat_reqs) > 0)
@@ -1241,17 +1351,26 @@ class CorrectnessGroupTest(unittest.TestCase):
         self.assertTrue(all(c["cold_in_batch"] for c in det_raw["long_batch_cases"]))
         self.assertTrue(all(c["partial_hit_verified"] and c["full_hit_verified"] for c in det_raw["partial_prefix_cases"]))
 
-        # Prefix-cache loophole closed: an engine reporting cached_tokens=0 cannot pass full or partial prefix invariance.
+        self.assertEqual(det_sum["outcomes"]["prefix"]["same"], 4)
+
+        # An engine reporting cached_tokens=0 cannot pass prefix invariance, but nothing it sent was a mismatch either.
         with _MockProtocol5Server(disable_cache=True) as srv:
             no_cache_sum, _ = run_determinism(srv.base, "test", "", "low", cfg)
         self.assertFalse(no_cache_sum["prefix_cache_verified"])
-        self.assertEqual(no_cache_sum["prefix_invariant_rate"], 0.0)
-        self.assertEqual(no_cache_sum["partial_prefix_invariant_passed"], 0)
-        self.assertFalse(no_cache_sum["batch_invariant"])
+        self.assertIsNone(no_cache_sum["prefix_invariant_rate"])
+        self.assertEqual(no_cache_sum["prefix_invariant_passed"], 0)
+        self.assertEqual(no_cache_sum["outcomes"]["prefix"]["unverified"], 4)
+        self.assertEqual(no_cache_sum["outcomes"]["prefix"]["answer changed"], 0)
+        self.assertIsNone(no_cache_sum["batch_invariant"])
+        self.assertEqual(no_cache_sum["batch_invariant_rate"], 1.0)
 
         # Partial-prefix + uncached-tail drift must be caught even when full-prefix replay passes.
         with _MockProtocol5Server(corrupt_partial_prefix=True) as srv:
-            pp_drift_sum, _ = run_determinism(srv.base, "test", "", "low", cfg)
+            pp_drift_sum, pp_drift_raw = run_determinism(srv.base, "test", "", "low", cfg)
+        self.assertEqual(pp_drift_sum["outcomes"]["prefix"]["answer changed"], 2)
+        case = pp_drift_raw["partial_prefix_cases"][0]
+        self.assertEqual((case["reasoning_same"], case["answer_same"]), (True, False))
+        self.assertEqual(case["differs_at"], {"part": "answer", "character": len("exact-") + 12})
         self.assertEqual(pp_drift_sum["full_prefix_invariant_passed"], 2)
         self.assertEqual(pp_drift_sum["partial_prefix_invariant_passed"], 0)
         self.assertEqual(pp_drift_sum["prefix_invariant_rate"], 0.5)
@@ -1271,7 +1390,42 @@ class CorrectnessGroupTest(unittest.TestCase):
         self.assertTrue(ro_sum["batch_invariant"])
         self.assertEqual(ro_sum["repeat_exact_rate"], 1.0)
 
-    def test_stock_sampling_temp0_contract_and_itl(self):
+    def test_a_changed_reasoning_trace_is_not_called_a_changed_answer(self):
+        from lanes.correctness.determinism import _compare, _rate, _tally
+
+        def reply(reasoning, content):
+            return {"reasoning": reasoning, "content": content}
+
+        first = reply("think it over", "42")
+        for second, verified, outcome, differs_at in (
+                (reply("think it over", "42"), True, "same", None),
+                (reply("think again", "42"), True, "reasoning changed", {"part": "reasoning", "character": 6}),
+                (reply("think it over", "421"), True, "answer changed", {"part": "answer", "character": 2}),
+                (reply("think again", "7"), True, "answer changed", {"part": "reasoning", "character": 6}),
+                (reply("think it over", "42"), False, "unverified", None),
+                (None, True, "failed", None)):
+            row = _compare(first, second, verified)
+            self.assertEqual((row["outcome"], row["differs_at"]), (outcome, differs_at))
+        self.assertEqual(_compare(reply("", ""), reply("", ""))["outcome"], "failed")
+        cases = [{"outcome": o} for o in ("same", "same", "answer changed", "unverified")]
+        self.assertEqual(_rate(_tally(cases)), 0.6667)
+        self.assertIsNone(_rate(_tally(cases[3:])))
+
+    def test_two_different_replies_at_zero_do_not_halve_the_sampled_speed(self):
+        from leaderboard import build as lb
+
+        def points(**changed):
+            metrics = {"quality": {"passed": 0, "total": 12, "tasks": []}, "gates_passed": 0, "gates_total": 15,
+                       "needles": None, "fidelity": None,
+                       "concurrency": {}, "c4": None, "prefill": {}, "decode": {},
+                       "sampling": {"temp0_repeats": True, "sampled_diverse": True, "decode_tokens_s": 50.0,
+                                    "concurrency": {}, **changed}}
+            return lb.compute_composite(metrics)["subscores"]["sampling"]
+
+        self.assertEqual(points(), 3.0)
+        self.assertEqual(points(temp0_repeats=False), 2.5)  # only the half point for repeating
+
+    def test_stock_sampling_temp0_repeat_and_gaps(self):
         from lanes.correctness import run_sampling
 
         with _MockProtocol5Server() as srv:
@@ -1280,9 +1434,9 @@ class CorrectnessGroupTest(unittest.TestCase):
                 "concurrency_levels": [1, 4], "concurrency_output": 32, "rounds": 1,
             })
             _assert_explicit_controls(self, srv.captured_requests)
-        self.assertTrue(smp_sum["temp0_honored"])
+        self.assertTrue(smp_sum["temp0_repeats"])
         self.assertTrue(smp_sum["sampled_diverse"])
-        self.assertIsNotNone(smp_sum["itl_p99_ms"])
+        self.assertIsNotNone(smp_sum["gap_p99_ms"])
         self.assertIn("4", smp_sum["concurrency"])
 
 
@@ -1324,30 +1478,120 @@ class AgentsGroupTest(unittest.TestCase):
 
 
 class SmoothnessGroupTest(unittest.TestCase):
-    """Group 3: Pacing & Smoothness (Poisson ITL/goodput/fairness and 131K prefill tail stalls)."""
+    """Group 3: Pacing & Smoothness (Poisson stream gaps/goodput/fairness and 131K prefill tail stalls)."""
 
-    def test_poisson_pacing_and_prefill_stall(self):
-        from lanes.smoothness import run_pacing, run_prefill_stall
+    def test_poisson_pacing(self):
+        from lanes.smoothness import run_pacing
 
         with _MockProtocol5Server() as srv:
             pc_sum, _ = run_pacing(srv.base, "test", "", "low", {
                 "rate_rps": 25.0, "warmup_s": 0.02, "duration_s": 0.15, "long_share": 0.3,
-                "long_tokens": 256, "output": 32, "slo_ttft_s": 2.0, "slo_itl_p99_ms": 100.0, "seed": 20261224,
-            })
-            ps_sum, _ = run_prefill_stall(srv.base, "test", "", 131072, "low", {
-                "decode_streams": 2, "prefill_depth": 512, "probe_offsets_s": [0.01], "probe_tokens": 64,
-                "probe_max_tokens": 8, "decode_max_tokens": 32, "warmup_s": 0.01, "repeats": 1,
+                "long_tokens": 256, "output": 32, "slo_ttft_s": 2.0, "slo_gap_p99_ms": 100.0, "seed": 20261224,
             })
             _assert_explicit_controls(self, srv.captured_requests)
         self.assertGreater(pc_sum["measured_requests"], 0)
         self.assertEqual(pc_sum["goodput_rate"], 1.0)
-        self.assertIsNotNone(pc_sum["itl_p99_ms"])
+        self.assertIsNotNone(pc_sum["gap_p99_ms"])
         self.assertGreater(pc_sum["fairness"], 0.0)
-        self.assertIsNotNone(ps_sum["decode_p99_stall_s"])
+
+    def test_a_slow_engine_gets_every_request_on_schedule(self):
+        """With a cap on client threads, requests waited here and the engine was never charged for it."""
+        from lanes.smoothness import run_pacing
+
+        with _StallServer(first_text_s=0.8) as srv:
+            summary, raw = run_pacing(srv.base, "m", "", "low", {
+                "rate_rps": 400.0, "warmup_s": 0.0, "duration_s": 0.3, "long_share": 0.0, "output": 8, "seed": 1})
+        self.assertGreater(len(raw["requests"]), 64)
+        self.assertGreater(srv.most_at_once, 64)
+        self.assertLess(summary["max_send_delay_s"], 0.6)
+        self.assertTrue(all(r["sent_s"] >= r["scheduled_s"] for r in raw["requests"]))
+        self.assertEqual(summary["goodput_rate"], 1.0)
+
+    def test_pauses_are_counted_per_request_and_answers_apart_from_reasoning(self):
+        from lanes.smoothness import run_pacing
+
+        plan = {"rate_rps": 40.0, "warmup_s": 0.0, "duration_s": 0.2, "long_share": 0.0, "output": 8, "seed": 1,
+                "long_pause_s": 0.3}
+        with _StallServer(reasoning=2, freeze_s=0.6) as srv:
+            frozen, _ = run_pacing(srv.base, "m", "", "low", plan)
+        with _StallServer(reasoning=2) as srv:
+            smooth, _ = run_pacing(srv.base, "m", "", "low", plan)
+        self.assertEqual((frozen["long_pause_share"], smooth["long_pause_share"]), (1.0, 0.0))
+        self.assertGreater(frozen["answer_ttft_p95_s"], frozen["ttft_p95_s"] + 0.3)  # the freeze ends the reasoning
+        self.assertGreater(frozen["gap_p99_ms"], 590)
+        self.assertLess(frozen["answer_gap_p99_ms"], 300)
+
+    UNIT = "word " * 24
+
+    def stall(self, repeats=1, **server):
+        from lanes.smoothness import run_prefill_stall
+
+        plan = {"decode_streams": 4, "prefill_depth": 4096, "probe_offsets_s": [0.05, 0.1, 5.0], "probe_tokens": 64,
+                "probe_max_tokens": 4, "decode_max_tokens": 60, "warmup_s": 0.05, "start_timeout_s": 0.5,
+                "repeats": repeats, "timeout_s": 2}
+        with _StallServer(**server) as srv:
+            summary, raw = run_prefill_stall(srv.base, "m", "", 131072, "low", plan, self.UNIT)
+        return summary, raw, self.stall_points(summary)
+
+    @staticmethod
+    def stall_points(summary):
+        from leaderboard import build as lb
+        metrics = {"quality": {"passed": 0, "total": 12, "tasks": []}, "gates_passed": 0, "gates_total": 15,
+                   "needles": None, "fidelity": None,
+                   "concurrency": {}, "c4": None, "prefill": {}, "decode": {}, "prefill_stall": summary}
+        return lb.compute_composite(metrics)["subscores"]["prefill_stall"]
+
+    def test_a_long_prompt_beside_running_streams_is_measured(self):
+        summary, raw, points = self.stall(long_s=0.4)
+        self.assertEqual((summary["valid_repeats"], summary["decode_overlap_rate"]), (1, 1.0), raw)
+        self.assertTrue(0.98 * 4096 <= summary["cold_prompt_tokens"] <= 4096)
+        self.assertTrue(summary["cold_verified"])
+        self.assertEqual((summary["probes_sent"], summary["probes_answered"]), (2, 2))  # the third comes too late
+        self.assertIsNone(raw["repeats"][0]["probes"][2]["sent_s"])
+        self.assertGreater(points, 3.5)
+
+    def test_streams_that_freeze_while_the_long_prompt_is_read_lose_points(self):
+        summary, _, points = self.stall(long_s=0.6, long_blocks=True)
+        self.assertGreater(summary["decode_p99_stall_s"], 0.5)
+        self.assertLess(points, 3.0)
+
+    def test_a_refused_long_prompt_earns_nothing(self):
+        summary, raw, points = self.stall(refuse_long=True)
+        self.assertEqual((summary["valid_repeats"], points), (0, 0.0))
+        self.assertIn("400", summary["why_not"])
+        self.assertIn("too long", summary["why_not"])
+        self.assertIsNone(summary["decode_p99_stall_s"])
+        self.assertEqual(summary["probes_sent"], 0)
+        self.assertEqual(self.stall(refuse_long=True, long_s=0.4, refuse_after=1, repeats=2)[0]["valid_repeats"], 1)
+
+    def test_a_shortened_or_reused_long_prompt_earns_nothing(self):
+        for server, reason in (({"count_long": 1000}, "1000 tokens"), ({"cached_long": 3000}, "3000 reused")):
+            summary, _, points = self.stall(long_s=0.3, **server)
+            self.assertEqual((summary["valid_repeats"], points), (0, 0.0))
+            self.assertIn(reason, summary["why_not"])
+
+    def test_no_running_stream_means_no_result(self):
+        summary, _, points = self.stall(long_s=0.3, refuse_decode=True)
+        self.assertEqual((summary["valid_repeats"], summary["decode_overlap_rate"], points), (0, 0.0, 0.0))
+        self.assertIn("no stream was writing", summary["why_not"])
+
+    def test_streams_the_engine_queued_and_probes_it_failed_lower_the_points(self):
+        summary, _, points = self.stall(long_s=0.6, seats=2)
+        self.assertEqual(summary["decode_overlap_rate"], 0.5)
+        self.assertLess(points, 3.1)
+        summary, _, points = self.stall(long_s=0.6, refuse_one_probe=True)
+        self.assertEqual((summary["probes_answered"], summary["probe_answer_rate"]), (1, 0.5))
+        self.assertIsNotNone(summary["probe_ttft_p50_s"])  # a fast answer to the other one must not hide the failure
+        self.assertLessEqual(points, 3.0)
+        for server in ({"refuse_probes": True}, {"hang_probes": True}):
+            summary, raw, points = self.stall(long_s=0.6, **server)
+            self.assertEqual((summary["probes_sent"], summary["probes_answered"]), (2, 0), raw)
+            self.assertIsNone(summary["probe_ttft_p50_s"])
+            self.assertLessEqual(points, 2.0)
 
 
 class ConcurrencyGroupTest(unittest.TestCase):
-    """Group 4: Concurrency & Throughput (multi-turn long-context sessions + ITL/fairness)."""
+    """Group 4: Concurrency & Throughput (multi-turn long-context sessions + stream gaps/fairness)."""
 
     def test_multi_turn_sessions_and_fairness(self):
         from lanes.concurrency import run_sessions
@@ -1359,7 +1603,7 @@ class ConcurrencyGroupTest(unittest.TestCase):
             _assert_explicit_controls(self, srv.captured_requests)
         self.assertEqual(sess_sum["4"]["completion_rate"], 1.0)
         self.assertEqual(sess_sum["8"]["completion_rate"], 1.0)
-        self.assertIsNotNone(sess_sum["8"]["itl_p99_ms"])
+        self.assertIsNotNone(sess_sum["8"]["gap_p99_ms"])
         self.assertGreater(sess_sum["8"]["fairness"], 0.0)
 
 
@@ -1373,7 +1617,7 @@ class PrefillTest(unittest.TestCase):
         from lanes.context import prefill
         rows = [dict(ttft_s=t, wall_s=1.0, usage={"prompt_tokens": n, "prompt_tokens_details": {"cached_tokens": c}})
                 for n, c, t in replies]
-        with mock.patch.object(prefill, "_stream_gaps", side_effect=rows) as sent:
+        with mock.patch.object(prefill, "stream_chat", side_effect=rows) as sent:
             summary, raw = prefill.run_prefill("http://x", "m", "", self.UNIT, depth, 1, sizing)
         return summary, raw, [call.args[3] for call in sent.call_args_list]
 
@@ -1413,7 +1657,7 @@ class PrefillTest(unittest.TestCase):
             seen.append(prompt)
             return dict(ttft_s=1.0, wall_s=1.0, usage={"prompt_tokens": tokens})
 
-        with mock.patch.object(prefill, "_stream_gaps", side_effect=engine):
+        with mock.patch.object(prefill, "stream_chat", side_effect=engine):
             for _ in range(20):
                 sizing = prefill.size_text("http://x", "m", "", unit)
                 self.assertEqual(sizing[0], 25)
@@ -1557,17 +1801,21 @@ class GroupingAndScoringTest(unittest.TestCase):
             "determinism": {"prompts": 4, "batch_size": 16, "repeat_exact_passed": 4, "repeat_exact_rate": 1.0,
                             "batch_invariant_passed": 4, "batch_invariant_rate": 1.0,
                             "prefix_invariant_passed": 2, "prefix_invariant_total": 2,
-                            "prefix_invariant_rate": 1.0, "batch_invariant": True},
-            "sampling": {"temp0_honored": True, "sampled_diverse": True, "decode_tokens_s": 120.0,
-                         "itl_p99_ms": 20.0, "concurrency": {"1": {"aggregate_tokens_s": 120.0, "itl_p99_ms": 20.0, "fairness": 1.0}}},
+                            "prefix_invariant_rate": 1.0, "batch_invariant": True, "batch_invariant_total": 4,
+                            "outcomes": {k: {"same": n, "reasoning changed": 0, "answer changed": 0, "unverified": 0, "failed": 0}
+                                         for k, n in (("repeat", 4), ("batch", 4), ("prefix", 2))}},
+            "sampling": {"temp0_repeats": True, "sampled_diverse": True, "decode_tokens_s": 120.0,
+                         "gap_p99_ms": 20.0, "concurrency": {"1": {"aggregate_tokens_s": 120.0, "gap_p99_ms": 20.0, "fairness": 1.0}}},
             "concurrency": {"8": {"aggregate_tokens_s": 300.0}, "32": {"aggregate_tokens_s": 600.0}, "64": {"aggregate_tokens_s": 900.0}},
-            "sessions": {"32": {"aggregate_tokens_s": 400.0, "completion_rate": 1.0, "fairness": 1.0, "itl_p99_ms": 40.0, "max_gap_s": 0.2, "ttft_p50_s": 0.5, "ttft_p95_s": 1.0, "wall_s": 10.0},
-                         "64": {"aggregate_tokens_s": 650.0, "completion_rate": 1.0, "fairness": 1.0, "itl_p99_ms": 60.0, "max_gap_s": 0.4, "ttft_p50_s": 0.8, "ttft_p95_s": 1.5, "wall_s": 15.0}},
+            "sessions": {"32": {"aggregate_tokens_s": 400.0, "completion_rate": 1.0, "fairness": 1.0, "gap_p99_ms": 40.0, "max_gap_s": 0.2, "ttft_p50_s": 0.5, "ttft_p95_s": 1.0, "wall_s": 10.0},
+                         "64": {"aggregate_tokens_s": 650.0, "completion_rate": 1.0, "fairness": 1.0, "gap_p99_ms": 60.0, "max_gap_s": 0.4, "ttft_p50_s": 0.8, "ttft_p95_s": 1.5, "wall_s": 15.0}},
             "c4": {"median_wall_s": 14.0, "max_gap_s": 0.4, "all_complete": True, "token_completion_rate": 1.0, "visible_completion_rate": 1.0},
             "prefill_stall": {"decode_streams": 16, "prefill_depth": 131072, "decode_p99_stall_s": 0.20, "decode_max_stall_s": 0.40,
-                              "probe_ttft_p50_s": 0.40, "probe_ttft_p95_s": 0.70, "cold_prefill_ttft_s": 8.0},
+                              "probe_ttft_p50_s": 0.40, "probe_ttft_p95_s": 0.70, "cold_prefill_ttft_s": 8.0,
+                              "repeats": 2, "valid_repeats": 2, "decode_overlap_rate": 1.0,
+                              "probes_sent": 10, "probes_answered": 10, "probe_answer_rate": 1.0},
             "pacing": {"rate_rps": 1.5, "measured_requests": 20, "completed_requests": 20, "goodput_rate": 1.0,
-                       "itl_p50_ms": 10.0, "itl_p95_ms": 18.0, "itl_p99_ms": 22.0, "max_gap_s": 0.04,
+                       "gap_p50_ms": 10.0, "gap_p95_ms": 18.0, "gap_p99_ms": 22.0, "max_gap_s": 0.04,
                        "jitter_ratio": 2.2, "smooth_share": 1.0, "smooth_budget_ms": 50.0,
                        "fairness": 1.0, "ttft_p50_s": 0.2, "ttft_p95_s": 0.5},
             "prefill": {d: {"cold_tokens_s": 10000.0, "cold_ttft_s": 5.0, "replay_ttft_s": 0.1} for d in lb.PREFILL_SCORED_DEPTHS},
@@ -1588,7 +1836,7 @@ class GroupingAndScoringTest(unittest.TestCase):
         slower_metrics = json.loads(json.dumps(full_metrics))
         slower_metrics["computer_use"]["agent_median_wall_s"] = 24.0
         slower_metrics["prefill_stall"]["decode_p99_stall_s"] = 0.90
-        slower_metrics["pacing"]["itl_p99_ms"] = 75.0
+        slower_metrics["pacing"]["gap_p99_ms"] = 75.0
         slower_metrics["kv_retention"] = {"cache_hit_rate": 0.0, "replay_speedup_median": 2.0, "exact_replay_rate": 1.0}
         anchors = lb.compute_family_anchors([{"metrics": full_metrics}, {"metrics": slower_metrics}])
         slow_score = lb.compute_composite(slower_metrics, {"short_nll": 1.0, "long_32k_nll": 1.0}, anchors)

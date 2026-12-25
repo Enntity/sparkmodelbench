@@ -1,199 +1,156 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Long-prefill interference benchmark: measure decode tail-stalls and short-request TTFT during a cold 131K prefill."""
+"""Long-prefill interference: what a cold 131K prompt does to running streams and to short new requests.
+
+Only what happened while the long prompt was being read counts:
+
+- The long prompt is the prefill lane's own text, sized to the depth and opened with a new random line.
+  If the engine refuses it, counts a different length or reports reused input, the repeat is not valid.
+- The clock runs from sending that prompt to its first text. Pauses are taken from the streams that were
+  already writing when it was sent, and short requests count only if they were sent before it ended.
+- Streams that were not running and short requests that failed stay in the counts, as shares.
+"""
 import concurrent.futures
-import json
-from statistics import median
+import secrets
+from statistics import mean, median
 import threading
 import time
-import urllib.error
-import urllib.request
 
-from lanes.controls import chat_params
+from lanes.context.prefill import check_cold, fit, new_prompt, read_prompt, size_text
+from lanes.stream import percentile, stream_chat
 
-
-def _percentile(values, pct):
-    if not values:
-        return None
-    s = sorted(values)
-    idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
-    return s[idx]
+SEED = 20261224
 
 
-def _make_long_prompt(salt, depth_tokens):
-    lines = max(64, depth_tokens // 12)
-    body = "\n".join(f"stall-{salt}-{i:06d}: alpha beta gamma delta epsilon" for i in range(lines))
-    return f"Unique cold prompt {salt}:\n{body}\n\nReply with one short sentence summarizing the label prefix."
+def _one_repeat(send, read_long, streams, warmup_s, start_timeout_s, probe_offsets, probe_tokens,
+                probe_max_tokens, decode_max_tokens, seed):
+    tag = secrets.token_hex(4)  # no request may reuse text that an earlier repeat or run left in a cache
+    writing = threading.Semaphore(0)
+    prefill_sent, prefill_over = threading.Event(), threading.Event()
+    window = {}
 
+    def end_window():
+        window.setdefault("end", time.monotonic())
+        prefill_over.set()
 
-def _stream_gaps(base, model, key, prompt, max_tokens, seed, effort, portable, timeout=900):
-    body = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": max_tokens,
-        "stream": True,
-        "stream_options": {"include_usage": True},
-        **chat_params(thinking=False, effort=effort, temperature=0, top_p=1, seed=seed, portable=portable),
-    }
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = "Bearer " + key
-    req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(body).encode("utf-8"), headers=headers)
-    t0 = time.monotonic()
-    times = []
-    usage = {}
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        for raw in resp:
-            if not raw.startswith(b"data:"):
-                continue
-            val = raw[5:].strip()
-            if val == b"[DONE]":
+    def decode_worker(i):
+        prompt = (f"Background decode stream {tag}-{i}: write a long numbered technical glossary of networking and "
+                  f"GPU systems concepts starting at 1 and continuing without stopping.")
+        try:
+            return {"stream": i, "error": None, **send(prompt, decode_max_tokens, seed + i, on_first=writing.release)}
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            writing.release()
+            return {"stream": i, "error": str(exc)[:200], "timestamps": []}
+
+    def long_worker():
+        deadline = time.monotonic() + start_timeout_s
+        for _ in range(streams):  # an engine that cannot run them all at once would keep us here
+            if not writing.acquire(timeout=max(0.0, deadline - time.monotonic())):
                 break
-            obj = json.loads(val)
-            if obj.get("error"):
-                raise RuntimeError(str(obj["error"])[:200])
-            if obj.get("usage"):
-                usage = obj["usage"]
-            for choice in obj.get("choices", []):
-                delta = choice.get("delta") or {}
-                if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning"):
-                    times.append(time.monotonic())
-    gaps = [b - a for a, b in zip(times, times[1:])]
+        time.sleep(warmup_s)
+        window["start"] = time.monotonic()
+        prefill_sent.set()
+        try:
+            return {**read_long(on_first=end_window), "error": None}
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            return {"ttft_s": None, "prompt_tokens": None, "cached_tokens": None, "error": str(exc)[:300]}
+        finally:
+            end_window()
+
+    def probe_worker(idx, offset_s):
+        prefill_sent.wait()
+        prefill_over.wait(timeout=max(0.0, window["start"] + offset_s - time.monotonic()))
+        row = {"probe": idx, "offset_s": offset_s, "sent_s": None, "ttft_s": None, "error": None}
+        if prefill_over.is_set():
+            return row  # the long prompt was already read, so there is nothing left to measure
+        pad = " ".join(f"probe-{tag}-{idx}-{j}" for j in range(max(16, probe_tokens // 4)))
+        row["sent_s"] = round(time.monotonic() - window["start"], 3)
+        try:
+            got = send(f"{pad}\nReply with the single word READY.", probe_max_tokens, seed + 50 + idx)
+            row.update(ttft_s=got["ttft_s"], error=None if got["ttft_s"] is not None else "no text came back")
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            row["error"] = str(exc)[:200]
+        return row
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=streams + len(probe_offsets) + 1) as pool:
+        decode = [pool.submit(decode_worker, i) for i in range(streams)]
+        long = pool.submit(long_worker)
+        probes = [pool.submit(probe_worker, idx, off) for idx, off in enumerate(probe_offsets)]
+        long, decode, probes = long.result(), [f.result() for f in decode], [f.result() for f in probes]
+
+    running = [d["timestamps"] for d in decode
+               if d["timestamps"] and d["timestamps"][0] <= window["start"] < d["timestamps"][-1]]
+    pauses = [b - a for times in running for a, b in zip(times, times[1:])
+              if b >= window["start"] and a <= window["end"]]
+    sent = [p for p in probes if p["sent_s"] is not None and p["sent_s"] < window["end"] - window["start"]]
+    answered = [p["ttft_s"] for p in sent if p["error"] is None]
+    valid = long["error"] is None and bool(running)
     return {
-        "ttft_s": round(times[0] - t0, 4) if times else None,
-        "wall_s": round(time.monotonic() - t0, 3),
-        "token_events": len(times),
-        "timestamps": times,
-        "gaps_s": gaps,
-        "max_gap_s": round(max(gaps), 4) if gaps else None,
-        "p99_gap_s": round(_percentile(gaps, 99), 4) if gaps else None,
-        "usage": usage,
+        "valid": valid,
+        "why_not": None if valid else long["error"] or "no stream was writing when the long prompt was sent",
+        "cold_prefill_ttft_s": long["ttft_s"],
+        "cold_prompt_tokens": long["prompt_tokens"],
+        "cold_cached_tokens": long["cached_tokens"],
+        "decode_streams_running": len(running),
+        "decode_errors": [d["error"] for d in decode if d["error"]],
+        "decode_p99_stall_s": round(percentile(pauses, 99), 4) if valid else None,
+        "decode_max_stall_s": round(max(pauses), 4) if valid else None,
+        "decode_overlap_rate": round(len(running) / streams, 4) if valid else 0.0,
+        "probes_sent": len(sent),
+        "probes_answered": len(answered),
+        "probe_answer_rate": round(len(answered) / len(sent), 4) if valid and sent else 0.0,
+        "probe_ttfts_s": answered if valid else [],
+        "probes": probes,
     }
 
 
-def run_prefill_stall(base, model, key, context_limit, effort, settings, salt="stall", portable=False):
+def run_prefill_stall(base, model, key, context_limit, effort, settings, unit, portable=False):
     """Hold active decode streams while injecting a cold long prompt and short interactive TTFT probes."""
     depth = int(settings.get("prefill_depth", 131072))
     if context_limit and depth + 64 > context_limit:
         summary = {"skip": f"prefill depth {depth} exceeds context limit {context_limit}"}
         return summary, {"summary": summary, "repeats": []}
 
-    decode_streams = int(settings.get("decode_streams", 16))
-    probe_offsets = [float(x) for x in settings.get("probe_offsets_s", [2, 5, 8, 11, 14])]
-    probe_tokens = int(settings.get("probe_tokens", 500))
-    probe_max_tokens = int(settings.get("probe_max_tokens", 16))
-    decode_max_tokens = int(settings.get("decode_max_tokens", 2048))
-    warmup_s = float(settings.get("warmup_s", 3.0))
+    streams = int(settings.get("decode_streams", 16))
     repeats = int(settings.get("repeats", 2))
     timeout = int(settings.get("timeout_s", 900))
+    units, template = fit(depth, size_text(base, model, key, unit, effort, portable, timeout))
 
-    repeat_rows = []
-    all_p99_stalls = []
-    all_max_stalls = []
-    all_probe_ttfts = []
-    all_cold_ttfts = []
+    def send(prompt, max_tokens, seed, on_first=None):
+        return stream_chat(base, model, key, prompt, max_tokens, seed, effort, portable, timeout, on_first)
 
-    for rep in range(repeats):
-        prefill_started = threading.Event()
-        prefill_done = threading.Event()
-        window = {}
+    def read_long(on_first):
+        row = read_prompt(base, model, key, new_prompt(unit, units), effort, portable, timeout, on_first)
+        check_cold(row, depth, template)
+        return row
 
-        def decode_worker(i):
-            prompt = (
-                f"Background decode stream {salt}-{rep}-{i}: write a long numbered technical glossary of "
-                f"networking and GPU systems concepts starting at 1 and continuing without stopping."
-            )
-            try:
-                res = _stream_gaps(base, model, key, prompt, decode_max_tokens, 20261224 + rep * 100 + i, effort, portable, timeout=timeout)
-                return {"stream": i, **res, "error": None}
-            except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
-                return {"stream": i, "timestamps": [], "gaps_s": [], "max_gap_s": None, "p99_gap_s": None,
-                        "error": str(exc)[:200]}
+    rows = [{"repeat": rep + 1, **_one_repeat(
+        send, read_long, streams, float(settings.get("warmup_s", 3.0)), float(settings.get("start_timeout_s", 30.0)),
+        [float(x) for x in settings.get("probe_offsets_s", [1.0, 2.5, 4.0, 5.5, 7.0])],
+        int(settings.get("probe_tokens", 500)), int(settings.get("probe_max_tokens", 16)),
+        int(settings.get("decode_max_tokens", 2048)), SEED + rep * 100)} for rep in range(repeats)]
 
-        def cold_prefill_worker():
-            time.sleep(warmup_s)
-            prompt = _make_long_prompt(f"{salt}-{rep}", depth)
-            window["start"] = time.monotonic()
-            prefill_started.set()
-            try:
-                res = _stream_gaps(base, model, key, prompt, 16, 20261224 + rep * 100 + 99, effort, portable, timeout=timeout)
-                window["end"] = time.monotonic()
-                return {**res, "error": None}
-            except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
-                window["end"] = time.monotonic()
-                return {"ttft_s": None, "wall_s": None, "usage": {}, "error": str(exc)[:200]}
-            finally:
-                prefill_done.set()
+    valid = [r for r in rows if r["valid"]]
+    probe_ttfts = [t for r in valid for t in r["probe_ttfts_s"]]
 
-        def probe_worker(idx, offset_s):
-            prefill_started.wait(timeout=warmup_s + 30)
-            target = window.get("start", time.monotonic()) + offset_s
-            wait = target - time.monotonic()
-            if wait > 0:
-                # Don't block forever if the cold prefill already finished.
-                prefill_done.wait(timeout=wait)
-            if prefill_done.is_set() and idx > 0:
-                return {"probe": idx, "offset_s": offset_s, "skipped": True, "ttft_s": None, "error": None}
-            pad = " ".join(f"probe-{rep}-{idx}-{j}" for j in range(max(16, probe_tokens // 4)))
-            prompt = f"{pad}\nReply with the single word READY."
-            try:
-                res = _stream_gaps(base, model, key, prompt, probe_max_tokens, 20261224 + rep * 100 + 50 + idx, effort, portable, timeout=timeout)
-                return {"probe": idx, "offset_s": offset_s, "skipped": False, "ttft_s": res["ttft_s"],
-                        "wall_s": res["wall_s"], "error": None}
-            except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
-                return {"probe": idx, "offset_s": offset_s, "skipped": False, "ttft_s": None,
-                        "error": str(exc)[:200]}
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=decode_streams + len(probe_offsets) + 2) as pool:
-            dec_futs = [pool.submit(decode_worker, i) for i in range(decode_streams)]
-            pf_fut = pool.submit(cold_prefill_worker)
-            pr_futs = [pool.submit(probe_worker, idx, off) for idx, off in enumerate(probe_offsets)]
-            pf_res = pf_fut.result()
-            pr_res = [f.result() for f in pr_futs]
-            dec_res = [f.result() for f in dec_futs]
-
-        # Collect decode inter-token gaps overlapping the cold prefill window (or all gaps if short).
-        w_start = window.get("start", 0.0)
-        w_end = window.get("end", float("inf"))
-        window_gaps = []
-        fallback_gaps = []
-        for d in dec_res:
-            ts = d.get("timestamps") or []
-            for a, b in zip(ts, ts[1:]):
-                gap = b - a
-                fallback_gaps.append(gap)
-                if b >= w_start and a <= w_end:
-                    window_gaps.append(gap)
-        gaps = window_gaps or fallback_gaps
-        p99_stall = round(_percentile(gaps, 99), 4) if gaps else None
-        max_stall = round(max(gaps), 4) if gaps else None
-        probe_ttfts = [p["ttft_s"] for p in pr_res if p.get("ttft_s") is not None]
-        if p99_stall is not None:
-            all_p99_stalls.append(p99_stall)
-        if max_stall is not None:
-            all_max_stalls.append(max_stall)
-        all_probe_ttfts.extend(probe_ttfts)
-        if pf_res.get("ttft_s") is not None:
-            all_cold_ttfts.append(pf_res["ttft_s"])
-
-        repeat_rows.append({
-            "repeat": rep + 1,
-            "cold_prefill_ttft_s": pf_res.get("ttft_s"),
-            "cold_prefill_error": pf_res.get("error"),
-            "decode_p99_stall_s": p99_stall,
-            "decode_max_stall_s": max_stall,
-            "probe_ttfts_s": probe_ttfts,
-            "probes": pr_res,
-            "decode_streams_ok": sum(1 for d in dec_res if not d.get("error")),
-        })
+    def middle(field, digits=4):
+        return round(median(r[field] for r in valid), digits) if valid else None
 
     summary = {
-        "decode_streams": decode_streams,
+        "decode_streams": streams,
         "prefill_depth": depth,
         "repeats": repeats,
-        "decode_p99_stall_s": round(median(all_p99_stalls), 4) if all_p99_stalls else None,
-        "decode_max_stall_s": round(median(all_max_stalls), 4) if all_max_stalls else None,
-        "probe_ttft_p50_s": round(_percentile(all_probe_ttfts, 50), 4) if all_probe_ttfts else None,
-        "probe_ttft_p95_s": round(_percentile(all_probe_ttfts, 95), 4) if all_probe_ttfts else None,
-        "cold_prefill_ttft_s": round(median(all_cold_ttfts), 3) if all_cold_ttfts else None,
+        "valid_repeats": len(valid),
+        "why_not": next((r["why_not"] for r in rows if not r["valid"]), None),
+        "decode_p99_stall_s": middle("decode_p99_stall_s"),
+        "decode_max_stall_s": middle("decode_max_stall_s"),
+        "decode_overlap_rate": round(mean(r["decode_overlap_rate"] for r in rows), 4),
+        "probes_sent": sum(r["probes_sent"] for r in rows),
+        "probes_answered": sum(r["probes_answered"] for r in rows),
+        "probe_answer_rate": round(mean(r["probe_answer_rate"] for r in rows), 4),
+        "probe_ttft_p50_s": round(percentile(probe_ttfts, 50), 4) if probe_ttfts else None,
+        "probe_ttft_p95_s": round(percentile(probe_ttfts, 95), 4) if probe_ttfts else None,
+        "cold_prefill_ttft_s": middle("cold_prefill_ttft_s", 3),
+        "cold_prompt_tokens": middle("cold_prompt_tokens", None),
+        "cold_verified": bool(valid) and all(type(r["cold_cached_tokens"]) is int for r in valid),
     }
-    return summary, {"summary": summary, "repeats": repeat_rows}
+    return summary, {"summary": summary, "repeats": rows}

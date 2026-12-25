@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Lossless stock-sampling benchmark (temp=1.0, top_p=1.0) plus temp=0 enforcement contract check."""
+"""Lossless stock-sampling benchmark (temp=1.0, top_p=1.0) plus a temp=0 repeat check.
+
+Two different replies at temperature 0 do not show that the server ignored it: batching and floating-point
+order can also change them. The check therefore reports only whether the reply repeated.
+"""
 import concurrent.futures
 import json
 from statistics import median
@@ -8,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 
-from lanes.smoothness.pacing import jains_fairness, summarise_itl
+from lanes.smoothness.pacing import jains_fairness, summarise_gaps
 from lanes.controls import chat_params
 
 DIVERSE_PROMPT = (
@@ -68,12 +72,12 @@ def _stream_request(base, model, key, body, timeout=900):
         "tokens_s": round(comp / decode_s, 2) if comp else 0.0,
         "finish_reason": finish_reason,
         "gaps_s": gaps,
-        **summarise_itl(gaps),
+        **summarise_gaps(gaps),
     }
 
 
 def _contract_check(base, model, key, temperature, top_p, seed, effort, portable, timeout):
-    """Verify temperature=0 is deterministic (not clamped) and temperature=1.0 genuinely samples."""
+    """Check whether temperature 0 repeats its reply, and that temperature 1.0 gives different ones."""
     def ask(temp, tp, s):
         body = {
             "model": model,
@@ -87,13 +91,13 @@ def _contract_check(base, model, key, temperature, top_p, seed, effort, portable
 
     t0_a = ask(0, 1.0, seed)
     t0_b = ask(0, 1.0, seed + 17)
-    temp0_honored = bool(t0_a and t0_a == t0_b)
+    temp0_repeats = bool(t0_a and t0_a == t0_b)
 
     samples = [ask(temperature, top_p, seed + 100 + i) for i in range(4)]
     non_empty = [s for s in samples if s]
     sampled_diverse = len(set(non_empty)) >= 2
     return {
-        "temp0_honored": temp0_honored,
+        "temp0_repeats": temp0_repeats,
         "sampled_diverse": sampled_diverse,
         "temp0_outputs": [t0_a, t0_b],
         "sampled_unique": len(set(non_empty)),
@@ -161,14 +165,14 @@ def run_sampling(base, model, key, effort, settings, portable=False):
             round_aggs.append(agg)
             round_rows.append({"round": r_idx + 1, "wall_s": round(rwall, 3),
                                "completion_tokens": tokens, "aggregate_tokens_s": agg,
-                               **summarise_itl(rgaps), "fairness": jains_fairness(rrates)})
+                               **summarise_gaps(rgaps), "fairness": jains_fairness(rrates)})
         med_f = lambda field, digits=2: (
             round(median(r[field] for r in round_rows if r.get(field) is not None), digits)
             if any(r.get(field) is not None for r in round_rows) else None
         )
         conc_summary[str(level)] = {
             "aggregate_tokens_s": round(median(round_aggs), 2),
-            "itl_p99_ms": med_f("itl_p99_ms", 2),
+            "gap_p99_ms": med_f("gap_p99_ms", 2),
             "max_gap_s": med_f("max_gap_s", 4),
             "fairness": med_f("fairness", 4),
         }
@@ -180,10 +184,10 @@ def run_sampling(base, model, key, effort, settings, portable=False):
     summary = {
         "temperature": temp,
         "top_p": top_p,
-        "temp0_honored": contract["temp0_honored"],
+        "temp0_repeats": contract["temp0_repeats"],
         "sampled_diverse": contract["sampled_diverse"],
         "decode_tokens_s": c1_tps,
-        **summarise_itl(dec_gaps),
+        **summarise_gaps(dec_gaps),
         "concurrency": conc_summary,
         "wall_s": round(time.monotonic() - t0, 2),
     }

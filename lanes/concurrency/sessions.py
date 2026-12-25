@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.request
 
-from lanes.smoothness.pacing import jains_fairness, summarise_itl
+from lanes.smoothness.pacing import jains_fairness, summarise_gaps
 from lanes.controls import chat_params
 
 
@@ -154,7 +154,7 @@ def run_sessions(base, model, key, effort, settings, portable=False):
                     "decode_tokens_s": round(median(turn_rates), 2) if turn_rates else 0.0,
                     "ttfts_s": [round(x, 3) for x in turn_ttfts],
                     "_gaps_s": turn_gaps,
-                    **summarise_itl(turn_gaps),
+                    **summarise_gaps(turn_gaps),
                     "wall_s": round(time.monotonic() - t_session, 3),
                     "error": err,
                 }
@@ -179,7 +179,7 @@ def run_sessions(base, model, key, effort, settings, portable=False):
                 "aggregate_tokens_s": round(comp_tokens / max(wall, 1e-6), 2),
                 "ttft_p50_s": round(_percentile(all_ttfts, 50), 3) if all_ttfts else None,
                 "ttft_p95_s": round(_percentile(all_ttfts, 95), 3) if all_ttfts else None,
-                **summarise_itl(all_gaps),
+                **summarise_gaps(all_gaps),
                 "fairness": jains_fairness(stream_rates),
                 "sessions": clean_sessions,
             })
@@ -195,9 +195,9 @@ def run_sessions(base, model, key, effort, settings, portable=False):
             "completion_rate": round(median(r["completion_rate"] for r in round_rows), 4),
             "ttft_p50_s": med_opt("ttft_p50_s", 3),
             "ttft_p95_s": med_opt("ttft_p95_s", 3),
-            "itl_p50_ms": med_opt("itl_p50_ms", 2),
-            "itl_p95_ms": med_opt("itl_p95_ms", 2),
-            "itl_p99_ms": med_opt("itl_p99_ms", 2),
+            "gap_p50_ms": med_opt("gap_p50_ms", 2),
+            "gap_p95_ms": med_opt("gap_p95_ms", 2),
+            "gap_p99_ms": med_opt("gap_p99_ms", 2),
             "max_gap_s": med_opt("max_gap_s", 4),
             "jitter_ratio": med_opt("jitter_ratio", 2),
             "smooth_share": med_opt("smooth_share", 4),

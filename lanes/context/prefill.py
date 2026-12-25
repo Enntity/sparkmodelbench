@@ -14,7 +14,7 @@ import secrets
 from statistics import median
 import urllib.error
 
-from lanes.smoothness.prefill_stall import _stream_gaps
+from lanes.stream import stream_chat
 
 OUTPUT_TOKENS = 8
 SHORT, LONG = 8, 72  # units of text in the two sizing requests
@@ -25,10 +25,15 @@ def _prompt(unit, units, opening):
     return f"{opening}\n{unit * units}\n\nReply with the single word READY."
 
 
-def _read(base, model, key, prompt, effort, portable, timeout):
+def new_prompt(unit, units):
+    """A prompt no engine has read before: its first line is random."""
+    return _prompt(unit, units, secrets.token_hex(16))
+
+
+def read_prompt(base, model, key, prompt, effort, portable, timeout, on_first=None):
     """Send one prompt and return its row, or say what the engine answered."""
     try:
-        got = _stream_gaps(base, model, key, prompt, OUTPUT_TOKENS, SEED, effort, portable, timeout=timeout)
+        got = stream_chat(base, model, key, prompt, OUTPUT_TOKENS, SEED, effort, portable, timeout, on_first)
     except urllib.error.HTTPError as exc:
         said = " ".join(exc.read(2000).decode("utf-8", "replace").split())[:200]
         raise RuntimeError(f"/v1/chat/completions: {exc}" + (f": {said}" if said else "")) from exc
@@ -48,7 +53,7 @@ def _read(base, model, key, prompt, effort, portable, timeout):
 def size_text(base, model, key, unit, effort="low", portable=False, timeout=3600):
     """Return (tokens in one unit of text, tokens in everything around it)."""
     opening = secrets.token_hex(16)  # the same in both: random text varies by a few tokens, which would skew the size
-    short, long = (_read(base, model, key, _prompt(unit, n, opening), effort, portable, timeout)["prompt_tokens"]
+    short, long = (read_prompt(base, model, key, _prompt(unit, n, opening), effort, portable, timeout)["prompt_tokens"]
                    for n in (SHORT, LONG))
     per_unit = (long - short) / (LONG - SHORT)
     if per_unit < 1:
@@ -56,25 +61,38 @@ def size_text(base, model, key, unit, effort="low", portable=False, timeout=3600
     return per_unit, max(0, round(short - per_unit * SHORT))
 
 
-def run_prefill(base, model, key, unit, depth, pairs, sizing, effort="low", portable=False, timeout=3600):
-    """Read `pairs` new prompts of just under `depth` tokens, each sent twice in a row."""
+def fit(depth, sizing):
+    """Return (units of text for a prompt of just under `depth` tokens, tokens an engine may rightly reuse)."""
     per_unit, around = sizing
     # Aim half a percent short, so that no prompt runs over a context limit of exactly this depth.
     units = int((depth - depth // 200 - around) / per_unit)
     if units < 1:
         raise RuntimeError(f"{depth} tokens is too short for this chat template")
     # The chat template comes before the random line, so an engine may rightly reuse those few tokens.
-    template = min(around, depth // 100)
+    return units, min(around, depth // 100)
+
+
+def check_size(row, depth):
+    if not 0.98 * depth <= row["prompt_tokens"] <= depth:
+        raise RuntimeError(f"the engine counted {row['prompt_tokens']} tokens for a prompt sized to {depth}")
+
+
+def check_cold(row, depth, template):
+    check_size(row, depth)
+    if (row["cached_tokens"] or 0) > template:
+        raise RuntimeError(f"the engine reported {row['cached_tokens']} reused tokens for a new prompt of {depth}")
+
+
+def run_prefill(base, model, key, unit, depth, pairs, sizing, effort="low", portable=False, timeout=3600):
+    """Read `pairs` new prompts of just under `depth` tokens, each sent twice in a row."""
+    units, template = fit(depth, sizing)
     cold, replay = [], []
     for index in range(pairs):
-        prompt = _prompt(unit, units, secrets.token_hex(16))
-        for rows in (cold, replay):
-            row = _read(base, model, key, prompt, effort, portable, timeout)
-            if not 0.98 * depth <= row["prompt_tokens"] <= depth:
-                raise RuntimeError(f"the engine counted {row['prompt_tokens']} tokens for a prompt sized to {depth}")
-            rows.append(row)
-            if rows is cold and (row["cached_tokens"] or 0) > template:
-                raise RuntimeError(f"the engine reported {row['cached_tokens']} reused tokens for a new prompt of {depth}")
+        prompt = new_prompt(unit, units)
+        cold.append(read_prompt(base, model, key, prompt, effort, portable, timeout))
+        check_cold(cold[-1], depth, template)
+        replay.append(read_prompt(base, model, key, prompt, effort, portable, timeout))
+        check_size(replay[-1], depth)
         print(f"prefill/{depth} {index + 1}: cold {cold[-1]['ttft_s']:.3f}s, replay {replay[-1]['ttft_s']:.3f}s", flush=True)
     summary = {name: {"ttft_s": median(r["ttft_s"] for r in rows), "tokens_s": median(r["tokens_s"] for r in rows),
                       "cached_tokens": [r["cached_tokens"] for r in rows]}

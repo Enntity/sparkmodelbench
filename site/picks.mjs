@@ -49,8 +49,8 @@ export const FACTS = [
   { group: "agents", label: "Agent tasks passed", hint: "out of 12", field: "tasks", value: (e) => e.tasks, show: String, better: 1 },
   { group: "agents", label: "Computer use", hint: "high-res UI grounding + GUI agent", field: "computer_use", value: (e) => (e.cuTotal ? e.cuPassed / e.cuTotal : null), show: (v, e) => `${e.cuPassed}/${e.cuTotal}`, better: 1 },
   // 3. Pacing & Smoothness
-  { group: "smoothness", label: "Smoothness (ITL p99)", hint: "Poisson mixed-arrival inter-token p99", value: (e) => e.itlP99, show: (v) => `${one(v)} ms`, better: -1 },
-  { group: "smoothness", label: "Interactive goodput", hint: "requests meeting TTFT & ITL SLOs", value: (e) => e.pacingGoodput, show: pct, better: 1 },
+  { group: "smoothness", label: "Smoothness (stream gap p99)", hint: "p99 pause between pieces of streamed text, mixed traffic", value: (e) => e.gapP99, show: (v) => `${one(v)} ms`, better: -1 },
+  { group: "smoothness", label: "Interactive goodput", hint: "requests meeting TTFT & stream-gap SLOs", value: (e) => e.pacingGoodput, show: pct, better: 1 },
   { group: "smoothness", label: "Prefill tail stall (131K)", hint: "decode p99 stall during cold prefill", value: (e) => e.stallP99, show: seconds, better: -1 },
   { group: "smoothness", label: "Four long requests", hint: "time to finish all four", field: "four", value: (e) => e.four, show: seconds, better: -1 },
   // 4. Concurrency & Throughput
@@ -239,7 +239,7 @@ function toEngine(run) {
     detPass: det?.prompts ? det.batch_invariant : null,
     stallP99: stall && !stall.skip ? stall.decode_p99_stall_s : null,
     stallProbeP50: stall && !stall.skip ? stall.probe_ttft_p50_s : null,
-    itlP99: pacing?.itl_p99_ms ?? null,
+    gapP99: pacing?.gap_p99_ms ?? null,
     pacingGoodput: pacing?.goodput_rate ?? null,
     pacingFairness: pacing?.fairness ?? null,
     kvHitRate: kvRet && !kvRet.skip ? kvRet.cache_hit_rate : null,

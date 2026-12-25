@@ -47,34 +47,26 @@ def _render_lane(lane, result):
             lines.append("")
     elif lane == "determinism":
         det = lanes["determinism"]
-        bat_total = det.get("batch_invariant_total") or det.get("prompts")
-        long_str = (
-            f" (incl. long cold-prefill: **{det.get('long_batch_invariant_passed')}/{det.get('long_batch_invariant_total')}**)"
-            if det.get("long_batch_invariant_total") else ""
-        )
-        partial_str = (
-            f" (incl. partial-prefix + uncached tail: **{det.get('partial_prefix_invariant_passed')}/{det.get('partial_prefix_invariant_total')}**)"
-            if det.get("partial_prefix_invariant_total") else ""
-        )
-        prefix_str = (
-            f" · Cold-vs-cached prefix invariant: **{det.get('prefix_invariant_passed')}/{det.get('prefix_invariant_total')}**{partial_str}"
-            if det.get("prefix_invariant_total") else ""
-        )
         lines.extend(["### Batch-invariance & temp=0 determinism", "",
-                      f"Batch size: **{det.get('batch_size')}** · Solo repeat exact: **{det.get('repeat_exact_passed')}/{det.get('prompts')}** "
-                      f"· Busy-batch invariant: **{det.get('batch_invariant_passed')}/{bat_total}**{long_str}"
-                      f"{prefix_str} · Pass: **{det.get('batch_invariant')}**.", ""])
+                      f"The same prompts at temperature 0, compared character by character. Batch size: **{det.get('batch_size')}**.", "",
+                      "| Compared with the first reply | Same | Reasoning changed | Answer changed | Unverified | Failed |",
+                      "|---|---:|---:|---:|---:|---:|"])
+        for check, label in (("repeat", "Sent again"), ("batch", "Inside a busy batch"), ("prefix", "Read from the prefix cache")):
+            row = (det.get("outcomes") or {}).get(check) or {}
+            lines.append(f"| {label} | " + " | ".join(str(row.get(k, "—")) for k in (
+                "same", "reasoning changed", "answer changed", "unverified", "failed")) + " |")
+        lines.extend(["", "Unverified: the engine's own counters do not show whether its cache was used.", ""])
     elif lane == "sampling":
         smp = lanes["sampling"]
         lines.extend(["### Stock sampling (temp=1.0, top_p=1.0)", "",
-                      f"Temp=0 honored: **{smp.get('temp0_honored')}** · Sampled diverse: **{smp.get('sampled_diverse')}** "
+                      f"Temp=0 repeats its reply: **{smp.get('temp0_repeats')}** · Sampled diverse: **{smp.get('sampled_diverse')}** "
                       f"· Single-stream decode: **{number(smp.get('decode_tokens_s'))} tok/s** "
-                      f"· ITL p99: **{number(smp.get('itl_p99_ms'))} ms**.", ""])
+                      f"· Stream gap p99: **{number(smp.get('gap_p99_ms'))} ms**.", ""])
         if smp.get("concurrency"):
-            lines.extend(["| Sampled concurrency | Aggregate tok/s | ITL p99 (ms) | Fairness |", "|---:|---:|---:|---:|"])
+            lines.extend(["| Sampled concurrency | Aggregate tok/s | Stream gap p99 (ms) | Fairness |", "|---:|---:|---:|---:|"])
             for lvl, row in smp["concurrency"].items():
                 lines.append(f"| {lvl} | {number(row.get('aggregate_tokens_s'))} | "
-                             f"{number(row.get('itl_p99_ms'))} | {number(row.get('fairness'))} |")
+                             f"{number(row.get('gap_p99_ms'))} | {number(row.get('fairness'))} |")
             lines.append("")
     elif lane == "bos_sink":
         snk = lanes["bos_sink"]
@@ -112,13 +104,17 @@ def _render_lane(lane, result):
         lines.extend(["### Interactive pacing & smoothness (Poisson)", "",
                       f"Rate: **{pc.get('rate_rps')} req/s** · Measured: **{pc.get('completed_requests')}/{pc.get('measured_requests')}** "
                       f"· SLO goodput: **{pct(pc.get('goodput_rate'))}**.", "",
+                      "A stream gap is the pause between two pieces of streamed text. One piece can hold several tokens.", "",
                       "| Metric | Value |", "|---|---:|",
-                      f"| ITL p50 / p95 / p99 (ms) | {number(pc.get('itl_p50_ms'))} / {number(pc.get('itl_p95_ms'))} / {number(pc.get('itl_p99_ms'))} |",
+                      f"| Stream gap p50 / p95 / p99 (ms) | {number(pc.get('gap_p50_ms'))} / {number(pc.get('gap_p95_ms'))} / {number(pc.get('gap_p99_ms'))} |",
+                      f"| Requests with a pause over {number(pc.get('long_pause_s'))} s | {pct(pc.get('long_pause_share'))} |",
                       f"| Max freeze gap (s) | {number(pc.get('max_gap_s'))} |",
                       f"| Jitter ratio (p99 / p50) | {number(pc.get('jitter_ratio'))}× |",
                       f"| Smooth chunks (<={int(pc.get('smooth_budget_ms') or 50)} ms) | {pct(pc.get('smooth_share'))} |",
                       f"| Stream fairness (Jain) | {number(pc.get('fairness'))} |",
                       f"| TTFT p50 / p95 (s) | {number(pc.get('ttft_p50_s'))} / {number(pc.get('ttft_p95_s'))} |",
+                      f"| Answer only: TTFT p95 (s) / stream gap p99 (ms) | {number(pc.get('answer_ttft_p95_s'))} / {number(pc.get('answer_gap_p99_ms'))} |",
+                      f"| Latest send after schedule (s) | {number(pc.get('max_send_delay_s'))} |",
                       ""])
     elif lane == "prefill_stall":
         ps = lanes["prefill_stall"]
@@ -127,8 +123,12 @@ def _render_lane(lane, result):
             lines.extend([f"Skipped: {ps['skip']}.", ""])
         else:
             lines.extend([
-                f"Active decode streams: **{ps.get('decode_streams')}** · Cold prefill depth: **{ps.get('prefill_depth'):,}** tokens.", "",
+                f"Active decode streams: **{ps.get('decode_streams')}** · Cold prefill depth: **{ps.get('prefill_depth'):,}** tokens "
+                f"· Valid repeats: **{ps.get('valid_repeats')}/{ps.get('repeats')}**"
+                + (f" ({ps['why_not']})" if ps.get("why_not") else "") + ".", "",
                 "| Metric | Value |", "|---|---:|",
+                f"| Streams writing when the long prompt was sent | {pct(ps.get('decode_overlap_rate'))} |",
+                f"| Short probes answered | {ps.get('probes_answered')}/{ps.get('probes_sent')} |",
                 f"| Decode p99 stall (s) | {number(ps.get('decode_p99_stall_s'))} |",
                 f"| Decode max stall (s) | {number(ps.get('decode_max_stall_s'))} |",
                 f"| Short probe TTFT p50 (s) | {number(ps.get('probe_ttft_p50_s'))} |",
@@ -178,12 +178,12 @@ def _render_lane(lane, result):
         lines.append("")
     elif lane == "sessions":
         lines.extend(["### High-concurrency multi-turn sessions (32 / 64)", "",
-                      "| Sessions | Completion | Aggregate tok/s | TTFT p50 (s) | TTFT p95 (s) | ITL p99 (ms) | Max gap (s) | Fairness | Wall (s) |",
+                      "| Sessions | Completion | Aggregate tok/s | TTFT p50 (s) | TTFT p95 (s) | Stream gap p99 (ms) | Max gap (s) | Fairness | Wall (s) |",
                       "|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
         for level, r in lanes["sessions"].items():
             lines.append(f"| {level} | {pct(r.get('completion_rate'))} | {number(r.get('aggregate_tokens_s'))} | "
                          f"{number(r.get('ttft_p50_s'))} | {number(r.get('ttft_p95_s'))} | "
-                         f"{number(r.get('itl_p99_ms'))} | {number(r.get('max_gap_s'))} | "
+                         f"{number(r.get('gap_p99_ms'))} | {number(r.get('max_gap_s'))} | "
                          f"{number(r.get('fairness'))} | {number(r.get('wall_s'))} |")
         lines.append("")
     elif lane == "prefill":
