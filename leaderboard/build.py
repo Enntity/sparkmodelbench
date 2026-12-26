@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Validate leaderboard runs and compile site/data/leaderboard.json."""
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -10,11 +11,12 @@ from statistics import median
 import sys
 
 if __package__:
-    from . import build_access, capabilities, policy
+    from . import build_access, capabilities, policy, decode5
 else:
-    import build_access, capabilities, policy
+    import build_access, capabilities, policy, decode5
 
 ROOT = Path(__file__).resolve().parent.parent
+HISTORICAL = json.loads((ROOT / "leaderboard/pre5_results.json").read_text())
 RUNS_DIR = ROOT / "leaderboard" / "runs"
 OUT_PATH = ROOT / "site" / "data" / "leaderboard.json"
 
@@ -387,8 +389,15 @@ def load_and_validate_run(run_dir: Path):
     result_text = result_bytes.decode()
     entry = json.loads(entry_text)
     result = json.loads(result_text)
-    if result.get("experimental") or (result.get("protocol") or {}).get("version") == 5:
-        return None, [f"{run_dir.name}: Protocol 5 reports do not belong in ranked runs"]
+    historical = HISTORICAL.get(run_dir.name)
+    if historical:
+        if historical != hashlib.sha256(result_bytes).hexdigest():
+            return None, [f"{run_dir.name}: historical result.json changed"]
+    else:
+        try:
+            decode5.validate(run_dir, result)
+        except (KeyError, IndexError, TypeError, ValueError, OSError, OverflowError) as exc:
+            return None, [f"{run_dir.name}: ranked Protocol 5 required ({exc})"]
 
     for field in REQUIRED_ENTRY_FIELDS:
         if not entry.get(field):

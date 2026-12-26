@@ -1,6 +1,15 @@
 # SparkModelBench submission rules
 
-[Protocol 5 preview](docs/protocol5-preview.md) adds optional, unscored serving diagnostics. Ranked submissions continue to use Protocol 4.
+**Ranked Protocol 5 is required for every new measurement.** SparkIndex 2.3 weights are unchanged. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
+
+## Protocol 5 cutoff
+
+Only measurements already admitted on main through [354160e](https://github.com/Enntity/sparkmodelbench/commit/354160e5683e963b9803ab30959783c06121c75d) retain their earlier protocol. The cutoff is admission, regardless of PR opening date. Pending submissions and new measurements require a **fresh ranked run of all submitted lanes** on one build and setup. Update from main, initialize the pinned submodules, use [run.py](README.md#run) in a fresh directory and include the complete bundle. Replace pending Protocol 4 bundles on your PR. Do not splice old lanes into a new receipt, edit a version field or use a preview report. Supplements to existing measurements may still document capabilities without changing performance evidence.
+
+Use a fresh trial seed. Reuse it only for a declared matched comparison. General-purpose prefix caches, speculative decoding and cross-request reuse are allowed with disclosure. Benchmark detection, precomputed answers, benchmark-specific routing or shortcuts, priming with test answers and selecting seeds for favorable results are prohibited. Keep the workload and request controls intact.
+
+Reviewers should verify the trial, suite revision, pinned tools and raw requests in `rigmark.json`. Investigate every duplicate-output warning and suspicious timing pattern before admission. A repeated answer warrants review and carries no automatic score penalty. The frozen `leaderboard/pre5_results.json` records only already published result hashes. Never add an exception to admit a pending submission.
+
 
 We compare **the serving build people can run**. We welcome original engines, forks, wrappers, tuning profiles, patched engines and packaged distributions. Give the upstream team credit and identify what you changed. These rules apply to everyone, including Enntity.
 

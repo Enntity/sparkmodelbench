@@ -6,7 +6,7 @@
 
 # SparkModelBench
 
-[Protocol 5 preview](docs/protocol5-preview.md) adds optional, unscored serving diagnostics. Ranked submissions continue to use Protocol 4.
+**Ranked Protocol 5 is required for every new measurement.** SparkIndex 2.3 weights are unchanged. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
 
 **[View the Public Leaderboard →](https://enntity.github.io/sparkmodelbench/)** · [What do the labels mean?](#serving-precision) · [How is quality scored?](#reading-quality-and-prompt-nll)
 
@@ -41,7 +41,9 @@ We pin `Enntity/rigmark-quality` until these changes land upstream:
 - The Go tasks report `gofmt` but do not fail on it. The prompts never ask for formatting, and the starter files are not formatted either.
 - A server that answers to `glm-5.3-flash` by that name is accepted. The grader previously required an NVIDIA checkpoint name and failed all 12 tasks.
 
-**Protocol 4** adds the last three changes. They affect grading only: prompts, tools and limits are the same as in protocol 3.
+**Protocol 5** varies all 15 interactive decode requests. Five different Go tasks, five engineering decisions and five JSON schemas and number ranges replace repeated tasks. A fresh random trial controls order and parameters. Supply the same fresh `--trial` for matched runs. The sampling seed, temperature, effort defaults, output cap, medians, completion gates and SparkIndex 2.3 weights stay the same. Code and prose gates check visible completion. Structured answers must contain exactly 50 objects with the requested integer keys, sequence and squares. The runner records the trial in `result.json` and requests, outputs, timing and duplicate flags in `rigmark.json`. Compare across protocol generations with care, especially when an engine reuses earlier output. [Admission and optimization rules](SUBMISSIONS.md#protocol-5-cutoff).
+
+**Protocol 4** added the last three changes. They affect grading only: prompts, tools and limits are the same as in protocol 3.
 
 **Protocol 3** added the `payment-recovery`, `security-boundary` and output cap changes. It also raised the quality cap from 8,192 to 16,384 tokens per response. At 8,192, reasoning models often ran out mid-thought on `statement-redact` ([issue #10](https://github.com/alexellis/rigmark-quality/issues/10)). The 300-second task budget is unchanged. Each `result.json` records its protocol version and fork commit. Quality results from protocols 1 and 2 used the lower cap and the stricter `payment-recovery` and `security-boundary` checks, so compare raw task outcomes within one protocol. Regraded runs use the protocol 4 checks.
 

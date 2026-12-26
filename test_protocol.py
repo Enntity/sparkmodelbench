@@ -203,7 +203,7 @@ class ProtocolTest(unittest.TestCase):
     def test_protocol_defaults_include_quality_12_fidelity_and_needles(self):
         root = Path(__file__).resolve().parent
         plan = json.loads((root / "protocol.json").read_text())
-        self.assertEqual(plan["version"], 4)
+        self.assertEqual(plan["version"], 5)
         self.assertEqual(plan["task_output_cap"], 16384)
         self.assertEqual(len(plan["quality_tasks"]), 12)
         self.assertNotIn("arkade-add", plan["quality_tasks"])
@@ -766,7 +766,10 @@ class PrecisionPolicyTest(unittest.TestCase):
             entry.write_text(json.dumps(dict(json.loads(entry.read_text()), build_access="public",
                 capabilities=dict.fromkeys(("text","chat","tools","reasoning","vision","context"), "unverified"),
                 build_revision="a" * 40, base_engine="gr8", source_url="https://example.org/releases/test")))
-            failed, errors = lb.load_and_validate_run(path)
+            from unittest.mock import patch
+            self.assertIn("historical result", lb.load_and_validate_run(path)[1][0])
+            with patch.dict(lb.HISTORICAL, {path.name: hashlib.sha256(receipt.read_bytes()).hexdigest()}):
+                failed, errors = lb.load_and_validate_run(path)
 
         self.assertEqual(errors, [])
         self.assertIn("c4", failed["errors"])
@@ -948,6 +951,54 @@ class BuildIdentityTest(unittest.TestCase):
             build_access.metadata(entry, b"different receipt")
         with self.assertRaisesRegex(ValueError, "historical"):
             build_access.metadata(dict(entry, build_access="public"), (path / "result.json").read_bytes())
+
+
+class RankedDecodeTests(unittest.TestCase):
+    def test_matched_and_fresh(self):
+        from leaderboard.decode5 import cases
+        a = list(cases("paired"))
+        self.assertEqual(a, list(cases("paired")))
+        self.assertEqual(len({c[2] for c in a}), 15)
+        self.assertEqual(len({c[3] for c in a if c[3]}), 5)
+        for kind in ("code", "prose", "structured"):
+            self.assertNotEqual([c[2] for c in a if c[0] == kind],
+                                [c[2] for c in cases("fresh") if c[0] == kind])
+
+    def test_ranked_receipt(self):
+        from leaderboard import decode5 as d
+        plan = json.loads((d.ROOT / "protocol.json").read_text())
+        result = dict(protocol=plan, trial="test", model="m", comparison_id="test", effort="low")
+        prompts = iter(d.cases("test"))
+
+        class Client:
+            def stream(self, path, body):
+                kind, i, prompt, spec = next(prompts)
+                self_outer.assertTrue(body["messages"][-1]["content"].endswith(prompt))
+                text = "repeated output"
+                if spec:
+                    a, b, start = spec
+                    text = json.dumps([{a: n, b: n*n} for n in range(start, start+50)])
+                return dict(output=text, output_sha256=d.digest(text), finish_reason="stop",
+                            stream_done_marker=True, completion_tokens=101, decode_seconds=1,
+                            decode_tokens_per_second=100, measured_sse_events=5,
+                            ttft_seconds=.1, time_to_last_output_seconds=1.1, wall_seconds=1.2)
+        self_outer = self
+        raw, summary = d.measure(result, Client())
+        self.assertEqual(len(raw["duplicate_outputs"]), 9)
+        self.assertEqual(summary["structured"]["gate"]["passed"], 5)
+        result["lanes"] = {"decode": summary}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "rigmark.json").write_text(json.dumps(raw))
+            d.validate(path, result)
+            for change in (dict(trial="other"), dict(protocol={"version": 4}), dict(experimental=True)):
+                with self.assertRaises(ValueError):
+                    d.validate(path, dict(result, **change))
+            row = raw["decode"]["structured"]["runs"][0]
+            row.update(output="[]", output_sha256=d.digest("[]"))
+            (path / "rigmark.json").write_text(json.dumps(raw))
+            with self.assertRaises(ValueError):
+                d.validate(path, result)
 
 
 if __name__ == "__main__":

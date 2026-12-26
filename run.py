@@ -10,7 +10,7 @@ import secrets
 import subprocess
 import sys
 
-from leaderboard import capabilities
+from leaderboard import capabilities, decode5
 from card import render
 from fidelity import measure_fidelity
 from field_guide import capture
@@ -57,7 +57,7 @@ def main():
     elif args.supplement_result or args.skip_feature or args.build_revision:
         p.error("specify --capabilities PROFILE")
     dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
-                                     "run.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
+                                     "run.py", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
                                      "fidelity.py", "needles.py", "fidelity_corpus.json"])
     if dirty:
         p.error("commit changes to measured workload files before starting a run")
@@ -99,20 +99,10 @@ def main():
         print(f"Starting {lane}", flush=True)
         try:
             if lane == "decode":
-                cmd = [PERF / "rigmark", "bench", "--model", args.model, "--base-url", base,
-                       "--metadata", args.metadata.resolve(), "--label", "decode",
-                       "--comparison-id", args.comparison_id, "--runs", str(PLAN["decode_runs"]),
-                       "--decode-tokens", str(PLAN["decode_cap"]), "--skip-concurrency",
-                       "--skip-prefill", "--output", out / "rigmark.json"]
-                if args.effort != "default":
-                    cmd.extend(["--extra-body", json.dumps({"reasoning_effort": args.effort})])
-                subprocess.run(cmd, check=True)
-                data = json.loads((out / "rigmark.json").read_text())["decode"]
-                result["lanes"][lane] = {name: {"tokens_s": row["decode_tokens_per_second"]["median"],
-                                                "last_s": row["time_to_last_output_seconds"]["median"],
-                                                "output_tokens": [r["completion_tokens"] for r in row["runs"]],
-                                                "gate": row["completion_gate"]}
-                                         for name, row in data.items()}
+                raw, result["lanes"][lane] = decode5.measure(result, client)
+                write(out / "rigmark.json", raw)
+                if raw["duplicate_outputs"]:
+                    print("Review repeated answers:", raw["duplicate_outputs"], file=sys.stderr)
             elif lane == "prefill":
                 curve = result["lanes"][lane] = {}
                 for depth in PLAN["prefill_depths"]:

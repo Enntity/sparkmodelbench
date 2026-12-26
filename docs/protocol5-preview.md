@@ -1,6 +1,6 @@
 # Protocol 5 preview
 
-[Quality and serving details](https://enntity.github.io/sparkmodelbench/#preview) shows experimental measurements above the ranked results. SparkIndex 2.3 still uses Protocol 4. These reports add no points, penalties, eligibility requirements, reference speeds or tie-breakers. Missing reports have no effect. Christopher Owen contributed the workloads in [#206](https://github.com/Enntity/sparkmodelbench/pull/206).
+[Quality and serving details](https://enntity.github.io/sparkmodelbench/#preview) shows experimental measurements above the ranked results. Ranked Protocol 5 uses `run.py` and SparkIndex 2.3. The separate 17-lane preview predates the ranked release. Its experimental receipts cannot be submitted as ranked Protocol 5. These reports add no points, penalties, eligibility requirements, reference speeds or tie-breakers. Missing reports have no effect. Christopher Owen contributed the workloads in [#206](https://github.com/Enntity/sparkmodelbench/pull/206).
 
 ## Run a diagnostic
 

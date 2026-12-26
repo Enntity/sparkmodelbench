@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Render a SparkModelBench result without querying the endpoint."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from statistics import median
@@ -21,6 +22,9 @@ def render(result):
              "[RigMark Quality](https://github.com/alexellis/rigmark-quality). "
              "Enntity adds staggered C4, prompt NLL, and 2-hop long-context needles.", "",
              f"Comparison `{result['comparison_id']}` · suite `{result['suite'][:12]}`", ""]
+    if result.get("protocol", {}).get("decode_generator") == "varied-v1":
+        lines.extend(["Ranked Protocol 5 · varied decode · seed SHA-256 `" +
+                      hashlib.sha256(result["trial"].encode()).hexdigest() + "`", ""])
     if "quality" in lanes:
         lines.extend(["## RigMark Quality · task completion", "", "| Task | Checks passed | Finished | Seconds | Output tokens |",
                       "|---|---|---|---:|---:|"])
