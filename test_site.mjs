@@ -566,8 +566,7 @@ test("the feed says whether an entry replaced an earlier version", () => {
   assert.deepEqual(latest(b, readBoard("", b)).map((e) => [e.engine.name, e.update]), [["Alone", false], ["Same", true]]);
 });
 
-test("the feed narrows by search, Sparks, category and full features, and ignores table order", () => {
-  assert.ok(feed("?features=full").length && feed("?features=full").every((e) => e.engine.support.complete));
+test("the feed narrows by search, Sparks and category, and ignores table order", () => {
   assert.ok(feed("?tier=tp4").length && feed("?tier=tp4").every((e) => e.tier === 4));
   assert.ok(feed("?weights=unchanged").length && feed("?weights=unchanged").every((e) => e.engine.weights.unchanged));
   assert.ok(feed("?q=sparkseek").length && feed("?q=sparkseek").every((e) => e.engine.words.includes("sparkseek")));
@@ -618,37 +617,29 @@ test("Unchanged is independent of feature support and keeps limitations visible"
   const unknown = run("No evidence", { ...exact, capabilities: undefined });
   const b = small(plain, unknown);
   assert.equal(boardView(b, { ...all, unchanged: true }).sections[0].rows.length, 2);
-  assert.equal(boardView(b, { ...all, full: true }).sections.length, 0);
-  assert.equal(boardView(b, all).full.count, 0);
   assert.equal(at(b, { unchanged: true }).emptyCategory, false);
   assert.equal(b.byId.get(plain.id).support.summary, "Vision disabled");
   assert.equal(b.byId.get(unknown.id).support.summary, "Features unverified");
   assert.match(b.byId.get(plain.id).weights.label, /unchanged/);
 });
 
-test("Full features is a filter: it hides rows and changes no place, medal, badge or category", () => {
-  for (const category of ["", "&weights=unchanged"]) {
-    const every = new Map(table("?view=leaderboard" + category).sections.flatMap((s) => s.rows).map((r) => [r.engine.id, r]));
-    const v = table("?view=leaderboard&features=full" + category), rows = v.sections.flatMap((s) => s.rows);
-    assert.ok(rows.length && rows.every((r) => r.engine.support.complete));
-    for (const r of rows.filter((x) => !x.engine.archived)) assert.deepEqual(r, every.get(r.engine.id));
-    assert.deepEqual(rows.filter((r) => !r.engine.archived).map((r) => r.engine.id).sort(), [...every.values()].filter((r) => r.engine.support.complete).map((r) => r.engine.id).sort());
-    assert.equal(table("?view=leaderboard" + category).full.count, rows.length);
-    assert.equal(rows.length + v.older.count, board.groups.flatMap((g) => (category ? g.unchanged : g.all)).filter((e) => e.support.complete).length);
-  }
-  assert.deepEqual(readBoard("?features=full&weights=unchanged", board), { ...all, full: true, unchanged: true });
+test("Full features is a badge: links to the old filter open the whole board and the plain pick", () => {
+  assert.deepEqual(readBoard("?features=full", board), all);
+  const link = "?model=DeepSeek-V4.1-Flash&tier=tp2";
+  assert.deepEqual(readLink(link + "&features=full", board), readLink(link, board));
+  assert.ok(current.some((r) => board.byId.get(r.id).support.summary === "Full features"));
 });
 
-test("Unchanged independently chooses one eligible run in a family, and Full features finds one without ranking it", () => {
+test("Unchanged independently chooses one eligible run across packages in the same family", () => {
   const alt = { engine_family: "same", package: "org/engine", is_current_best: false };
   const b = small(scored("Stripped", 95, 120, { engine_family: "same", package: "org/engine@turbo" }),
     scored("Full", 91, 110, { ...alt, capabilities: { status: "complete" } }),
     scored("Stock", 84, 100, { ...alt, ...exact, capabilities: { status: "limited" } }),
     scored("Older", 70, 90, { ...alt, ...exact }));
-  for (const [query, id] of [["", "Stripped"], ["&features=full", "Full"], ["&weights=unchanged", "Stock"]]) {
+  for (const [query, id] of [["", "Stripped"], ["&weights=unchanged", "Stock"]]) {
     const state = readBoard("?view=leaderboard" + query, b);
     const rows = boardView(b, state).sections[0].rows;
-    assert.deepEqual(rows.map((r) => [r.engine.id, r.place]), [[id, id === "Full" ? "–" : 1]]);
+    assert.deepEqual(rows.map((r) => [r.engine.id, r.place]), [[id, 1]]);
     const pick = readLink("?model=M-1&tier=tp1" + query, b);
     assert.equal(view(b, pick).top.id, id);
     assert.deepEqual(readLink(writeLink(pick), b), pick);
