@@ -159,7 +159,7 @@ def task_references(runs):
     """One current measurement per package, split by model, tier and task."""
     samples = {}
     for run in runs:
-        if not run["is_current_best"]:
+        if not run.get("scoring_reference", run["is_current_best"]):
             continue
         group = (run["model_family"], run["tp_tier"])
         for task in run["metrics"]["quality"]["tasks"]:
@@ -740,7 +740,34 @@ def load_and_validate_run(run_dir: Path):
     return compiled, errors
 
 
-def build(check_only=False):
+def rank_families(runs, registry, require_families=False):
+    """Apply board policy after scoring. Entry metadata cannot create a mode."""
+    packages = registry["packages"]
+    split = set(registry["precision_modes"])
+    if not split <= set(packages.values()) or not all(
+            isinstance(name, str) and name.strip() for name in packages.values()):
+        raise ValueError("Invalid engine family registry")
+    groups = {}
+    for run in runs:
+        package = run["package"]
+        if package not in packages and require_families:
+            raise ValueError(f"Missing maintainer family review for {package}")
+        family = packages.get(package, package)  # provisional in contributor previews
+        mode = "default"
+        if family in split:
+            mode = "unchanged" if run["badges"]["unchanged"] else "performance"
+        run.update(engine_family=family, ranking_mode=mode,
+                   scoring_reference=run["is_current_best"])
+        key = run["model_family"], run["tp_tier"], family, mode
+        groups.setdefault(key, []).append(run)
+    for peers in groups.values():
+        winner = max(peers, key=lambda r: (r["composite"]["total_exact"], r["date"], r["id"]))
+        for run in peers:
+            run.update(is_current_best=run is winner, history_count=len(peers) - 1,
+                       superseded_by=None if run is winner else winner["id"])
+
+
+def build(check_only=False, require_families=False):
     if not RUNS_DIR.is_dir():
         print(f"Error: {RUNS_DIR} does not exist", file=sys.stderr)
         return 1
@@ -824,6 +851,13 @@ def build(check_only=False):
         badges = run["badges"] = policy.run_badges(run, run.pop("_prefill_gaps"))
         badges["unchanged"] = badges["native"]
 
+    registry = json.loads((ROOT / "leaderboard/engine_families.json").read_text())
+    try:
+        rank_families(runs, registry, require_families)
+    except ValueError as exc:
+        print(f"VALIDATION ERROR: {exc}", file=sys.stderr)
+        return 1
+
     runs.sort(key=lambda r: (not r["is_current_best"], -_exact_total(r), r["id"]))
 
     families = sorted({r["model_family"] for r in runs})
@@ -889,8 +923,10 @@ def build(check_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Validate only without writing output")
+    parser.add_argument("--require-families", action="store_true",
+                        help="Require maintainer family assignments for publication")
     args = parser.parse_args()
-    return build(check_only=args.check)
+    return build(check_only=args.check, require_families=args.require_families)
 
 
 if __name__ == "__main__":

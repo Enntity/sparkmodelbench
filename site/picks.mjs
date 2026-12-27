@@ -127,6 +127,8 @@ function toEngine(run) {
     setup: [run.precision_short, device === "DGX Spark" ? "" : device, clock, run.engine_vendor === "Enntity" ? "Made by Enntity" : ""].filter(Boolean).join(" · "),
     support: support(run), base: run.base_engine || "", unavailable, source, receipts, card: https(run.card_url),
     reference: access === "reference" ? https(run.source_url) : null,
+    familyKey: JSON.stringify([run.engine_family || run.package || run.id, run.ranking_mode || "default"]),
+    alternatives: run.history_count || 0,
     date: run.date, package: run.package, detail: run.precision_detail, context: run.context_limit, notes: run.notes, pillars: run.composite.pillars,
     index: run.composite.total, exact: run.composite.total_exact,
     // Task speed is left out: this ranks being right, not being quick.
@@ -150,12 +152,12 @@ function nameEngines(engines) {
   for (const e of engines) e.name = options.map((f) => f(e)).find((name, i) => engines.filter((x) => options[i](x) === name).length === 1);
 }
 
-// Select within the eligible runs before deduplicating packages. Never mutate overall ranks.
+// Select within the eligible runs before selecting family representatives. Never mutate overall ranks.
 function categoryRuns(runs) {
   const seen = new Set();
-  const rows = [...runs].sort((a, b) => b.exact - a.exact || b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
+  const rows = [...runs].sort((a, b) => b.exact - a.exact || b.date.localeCompare(a.date) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
     .map((e) => {
-      const key = e.package || e.id, archived = seen.has(key);
+      const key = e.familyKey, archived = seen.has(key);
       seen.add(key);
       return { ...e, archived, name: archived ? `${e.full} (archived)` : e.full };
     });
@@ -164,7 +166,7 @@ function categoryRuns(runs) {
 }
 
 export function category(group, state) {
-  return state.unchanged ? group.unchanged : state.full ? group.full : group.all;
+  return state.unchanged ? group.unchanged : group.all;
 }
 
 export function loadBoard(data) {
@@ -179,7 +181,6 @@ export function loadBoard(data) {
     nameEngines(g.engines);
     const runs = engines.filter((e) => e.model === g.model && e.tier === g.tier);
     g.all = runs;
-    g.full = categoryRuns(runs.filter((e) => e.support.complete));
     g.unchanged = categoryRuns(runs.filter((e) => e.weights.unchanged));
   }
   return {
@@ -208,14 +209,13 @@ export function readLink(search, board) {
   const params = new URLSearchParams(search);
   const engine = (name) => board.byId.get(params.get(name)), asked = params.get("for");
   const { model, tier } = engine("run") || nearest(board, params.get("model"), Number(params.get("tier")?.slice(2)));
-  return { model, tier, use: Object.hasOwn(USES, asked) ? asked : "everything", ...(params.get("features") === "full" && params.get("weights") !== "unchanged" ? { full: true } : {}), unchanged: params.get("weights") === "unchanged", run: engine("run")?.id || null, left: engine("left")?.id || null };
+  return { model, tier, use: Object.hasOwn(USES, asked) ? asked : "everything", unchanged: params.get("weights") === "unchanged", run: engine("run")?.id || null, left: engine("left")?.id || null };
 }
 
-export function writeLink({ model, tier, use, unchanged, full, run, left }) {
+export function writeLink({ model, tier, use, unchanged, run, left }) {
   const params = new URLSearchParams({ model, tier: "tp" + tier });
   if (use !== "everything") params.set("for", use);
   if (unchanged) params.set("weights", "unchanged");
-  else if (full) params.set("features", "full");
   if (run) params.set("run", run);
   if (left) params.set("left", left);
   return "?" + params;
@@ -267,9 +267,9 @@ function races(use, left, rival) {
 
 /* The answer. */
 
-function reasonFor(use, list, tier, unchanged, full) {
+function reasonFor(use, list, tier, unchanged) {
   const [top, next] = list, { value, show, say } = USES[use];
-  if (!next) return `It’s the only engine ${unchanged ? "verified as serving this checkpoint unchanged" : full ? "verified with full features" : "tested for this model"} on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
+  if (!next) return `It’s the only engine ${unchanged ? "verified as serving this checkpoint unchanged" : "tested for this model"} on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
   if (use === "everything") {
     const near = list.filter((e) => e !== top && top.index - e.index < 1.05).length;
     return near
@@ -305,12 +305,12 @@ function costOf(use, top, alt) {
 }
 
 function weightsFor(state, everyone, top, unchanged, exact) {
-  const says = top.weights.says, change = (next) => ({ ...state, run: null, left: null, ...(state.full ? { full: false } : {}), ...next });
+  const says = top.weights.says, change = (next) => ({ ...state, run: null, left: null, ...next });
   if (unchanged) {
     const overall = everyone[0];
     return { says, offer: overall.id === top.id ? "It’s the top pick either way." : `This ranks checkpoints served as published with full-precision KV. With every engine included, ${overall.name} comes first.`, action: "Include every engine", next: change({ unchanged: false }) };
   }
-  if (state.full || top.weights.unchanged) return { says, offer: "", action: "", next: null };
+  if (top.weights.unchanged) return { says, offer: "", action: "", next: null };
   const alt = exact[0];
   if (!alt) return { says, offer: "No engine here is verified as serving this checkpoint unchanged.", action: "", next: null };
   return { says, offer: `Want unchanged weights and full-precision KV? ${costOf(state.use, top, alt)} It serves the ${alt.weights.what}. ${alt.support.summary}.`, action: `Run ${alt.name} instead`, next: change({ unchanged: true, run: top.id }) };
@@ -335,8 +335,7 @@ export function view(board, state) {
   const { model, tier, use } = state, { value, show, max, head, label, field } = USES[use];
   const group = nearest(board, model, tier);
   const everyone = ranked(group.engines, use), exact = ranked(group.unchanged.filter((e) => !e.archived), use);
-  const full = state.full ? ranked(group.full.filter((e) => !e.archived), use) : [];
-  const unchanged = state.unchanged && exact.length > 0, list = unchanged ? exact : full.length ? full : everyone, top = list[0];
+  const unchanged = state.unchanged && exact.length > 0, list = unchanged ? exact : everyone, top = list[0];
   const chosen = (id) => { const e = list.find((x) => x.id === id) || board.byId.get(id); return e?.model === top.model && e.tier === top.tier ? e : null; };
   const left = chosen(state.left) || top, other = (e) => e && e.id !== left.id;
   const rival = [chosen(state.run), ...list, ...everyone].find(other) || null;
@@ -344,7 +343,7 @@ export function view(board, state) {
   const numbers = shown.map((s, i) => (s === null || unsound(list[i], field) ? null : Number(s.replace(/,/g, ""))));
   const most = max || Math.max(...numbers);
   return {
-    emptyCategory: Boolean((state.unchanged || state.full) && !unchanged && !full.length), top, left, rival, reason: reasonFor(use, list, tier, unchanged, full.length), weights: weightsFor(state, everyone, top, unchanged, exact), cautions: [...cautionsFor(top), ...SPEEDS.filter((f) => top.stars[f]).map((f) => top.stars[f])],
+    emptyCategory: state.unchanged && !unchanged, top, left, rival, reason: reasonFor(use, list, tier, unchanged), weights: weightsFor(state, everyone, top, unchanged, exact), cautions: [...cautionsFor(top), ...SPEEDS.filter((f) => top.stars[f]).map((f) => top.stars[f])],
     footnotes: [left, rival].filter(Boolean).flatMap((e) => FACTS.filter((f) => e.stars[f.field]).map((f) => `* ${e.name}: ${e.stars[f.field]}`)),
     races: races(use, left, rival),
     facts: FACTS.map((f) => {
@@ -356,7 +355,7 @@ export function view(board, state) {
       const shares = f.better && has(a) && (has(b) || !rival) ? { top: share(a, b), rival: rival ? share(b, a) : 0 } : null;
       return { label: f.label, hint: f.hint, words: f.words, top: top_, rival: rival ? rival_ : "", shares, winner: gap > 0 ? "top" : gap < 0 ? "rival" : "" };
     }),
-    title: list.length === 1 ? `The one ${unchanged ? "unchanged engine" : full.length ? "full-feature engine" : "engine tested"}` : `${unchanged ? `${list.length} unchanged` : full.length ? `${list.length} full-feature` : `All ${list.length}`} engines, ranked for ${label}`, head,
+    title: list.length === 1 ? `The one ${unchanged ? "unchanged engine" : "engine tested"}` : `${unchanged ? `${list.length} unchanged` : `All ${list.length}`} engines, ranked for ${label}`, head,
     rows: list.map((engine, i) => ({
       engine, badges: badgeWords(engine), value: shown[i] === null ? "–" : starred(engine, field, shown[i]), share: numbers[i] === null ? 0 : numbers[i] / most,
       place: numbers[i] === null || list.length === 1 ? "–" : 1 + numbers.filter((n) => n !== null && n > numbers[i]).length,
