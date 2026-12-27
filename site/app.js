@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=13";
-import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard } from "./board.mjs?v=13";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=15";
+import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard } from "./board.mjs?v=15";
 import { panel, report } from "./preview.mjs?v=2";
-import { drawWall } from "./wall.mjs?v=9";
+import { drawWall } from "./wall.mjs?v=11";
 
 const ROW_LIMIT = 8, FEED = 15, MODEL_TABS = 6, TICKS = 72;
 const $ = (id) => document.getElementById(id);
@@ -17,7 +17,7 @@ const last = { toBoard: "?", toPick: "?view=pick" }; // so switching views retur
 
 /* The question */
 
-// The three in the question, and the two engine names in the race.
+// The four in the question, and the two engine names in the race.
 const picks = () => [...document.querySelectorAll("[data-menu]")];
 const opened = () => picks().find((p) => p.getAttribute("aria-expanded") === "true");
 
@@ -220,7 +220,7 @@ const partsBar = (parts) => `<i class="parts" title="${parts.map((p) => `${p.lab
 const medalOr = (medal, place) => (medal ? `<span class="medal" title="${medal[0].toUpperCase() + medal.slice(1)} medal">${icon("medal")}${place}</span>` : place);
 const chips = ({ engine: e, awards, warnings }) => `<span class="chips">${[
   ...awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)),
-  e.ours && '<b class="chip">Made by Enntity</b>', e.weights.unchanged && chip("", "check", e.weights.label), e.support.complete && chip("", "check", e.support.summary),
+  e.ours && '<b class="chip">Made by Enntity</b>', e.weights.official && !state.official && chip("", "check", e.weights.label, e.weights.says), e.weights.published && `<b class="chip" title="${esc(e.weights.says)}">${esc(e.weights.label)}</b>`, e.support.complete && chip("", "check", e.support.summary),
   ...[e.unavailable, ...(e.support.limited ? e.support.summary.split(" · ") : []), ...warnings].filter(Boolean).map((w) => chip("warn", "alert", w)),
 ].filter(Boolean).join("")}</span>`;
 const units = (tier) => `<span class="units">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}</span>`;
@@ -234,7 +234,7 @@ function drawTable({ rows }) {
   };
   const body = rows.map((row) => {
     const { engine: e, place, overall, medal, note, parts, cells } = row, open = e.id === state.run;
-    const about = [note, e.alternatives && !e.archived ? plural(e.alternatives, "other run") : "", e.weights.unchanged ? "" : e.weights.label, e.clock, overall, e.base && `based on ${e.base}`, e.support.complete || e.support.limited ? "" : e.support.summary].filter(Boolean).join(" · ");
+    const about = [note, e.alternatives && !e.archived ? plural(e.alternatives, "other run") : "", e.weights.official || e.weights.published ? "" : e.weights.label, e.clock, overall, e.base && `based on ${e.base}`, e.support.complete || e.support.limited ? "" : e.support.summary].filter(Boolean).join(" · ");
     return `<tr class="row ${medal}${open ? " opened" : ""}"><td class="place">${medalOr(medal, place)}</td>
       <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name).replaceAll("/", "/<wbr>")}</strong><small>${esc(about)}</small>${chips(row)}</button></th>
       ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${c.star ? ` title="${esc(c.star)}"` : ""}${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
@@ -245,16 +245,24 @@ function drawTable({ rows }) {
 
 const dayName = (date) => new Date(date).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
 
-function drawFeed(entries) {
-  const some = entries.slice(0, shown), days = [...new Set(some.map((e) => e.engine.date))];
-  return days.map((day) => `<h2>${dayName(day)}</h2><ul class="feed">${some.filter((e) => e.engine.date === day).map((row) => `
+const drawEntry = (row, title) => `
     <li><a class="entry ${row.medal}" href="${esc(writeBoard(row.state))}"><span class="place">${medalOr(row.medal, row.place)}</span>
       <strong>${esc(row.engine.name)}</strong>
-      <span class="where">${esc(row.model)}<small>${units(row.tier)} · ${row.of > 1 ? `#${row.place} of ${row.of}` : "only entry"} · ${row.update ? "updated" : "new"}</small></span>
+      ${title}
       ${chips(row)}
-      <span class="index"><b>${COLUMNS[0].show(row.engine)}</b>${partsBar(row.parts)}</span></a></li>`).join("")}</ul>`).join("")
+      <span class="index"><b>${COLUMNS[0].show(row.engine)}</b>${partsBar(row.parts)}</span></a></li>`;
+
+function drawFeed(entries) {
+  const some = entries.slice(0, shown), days = [...new Set(some.map((e) => e.engine.date))];
+  return days.map((day) => `<h2>${dayName(day)}</h2><ul class="feed">${some.filter((e) => e.engine.date === day).map((row) => drawEntry(row,
+    `<span class="where">${esc(row.model)}<small>${units(row.tier)} · ${row.of > 1 ? `#${row.place} of ${row.of}` : "only entry"} · ${row.update ? "updated" : "new"}</small></span>`)).join("")}</ul>`).join("")
     + (entries.length > shown ? '<button type="button" class="secondary" data-more>Show older results</button>' : "");
 }
+
+// A board nobody has run on official weights yet still answers: here is whose quant comes closest, and where it places overall.
+const drawClosest = (rows, tier) => `<p class="alert">${icon("alert")}No engine runs the official weights on ${sparks(tier)} yet.</p>${rows.length ? `
+    <h2>Closest: other quants, run as published</h2><ul class="feed">${rows.map((row) => drawEntry(row,
+    `<span class="where"><small>${row.place === "–" ? "Not ranked. This engine places with a higher-scoring run" : `#${row.place} of ${row.of} among all engines`}</small></span>`)).join("")}</ul>` : ""}`;
 
 function drawDetails(e, cells) {
   const d = details(board, e), out = (href, label) => (href ? `<a href="${esc(href)}" target="_blank" rel="noopener">${label}</a>` : "");
@@ -271,33 +279,34 @@ function drawDetails(e, cells) {
         <p>Only features required by this model are listed. Unverified means we lack evidence.</p>
       </details>
       <details><summary>Notes from the run</summary>${d.notes.map((n) => `<p>${esc(n)}</p>`).join("")}</details>
-      ${d.versions.length ? `<h3>Configurations and versions</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, q: "", unchanged: false, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked overall" : ""}</span></li>`).join("")}</ul>` : ""}
+      ${d.versions.length ? `<h3>Configurations and versions</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, q: "", official: false, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked overall" : ""}</span></li>`).join("")}</ul>` : ""}
     </div></div></td></tr>`;
 }
 
 function drawBoard() {
-  const { tiers, models, older, sections: [section] } = boardView(board, state), { model, tier, unchanged, q } = state;
+  const { tiers, models, older, counts, closest, sections: [section] } = boardView(board, state), { model, tier, official, q } = state;
   const tab = (t, count = "") => `<a data-key="${esc(t.label)}" href="${esc(writeBoard(t.state))}"${t.current ? ' aria-current="true"' : ""}>${esc(t.label)}${count}</a>`;
-  const toggle = (label, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label}</button>`;
+  const toggle = (label, count, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label} <small>${count}</small></button>`;
   const option = (label, to, current) => `<option value="${esc(writeBoard(to))}"${current ? " selected" : ""}>${esc(label)}</option>`;
   const home = { label: "Latest", current: !model, state: readBoard("", board) }, rest = models.slice(MODEL_TABS), other = rest.find((m) => m.current);
   $("models").innerHTML = [home, ...models.slice(0, MODEL_TABS)].map((t) => tab(t)).join("")
     + (rest.length ? `<details><summary${other ? ' aria-current="true"' : ""}>${esc(other?.label || "More")}</summary><div>${rest.map((t) => tab(t)).join("")}</div></details>` : "");
   $("modelSelect").innerHTML = [{ ...home, label: model ? "Latest results" : "Choose a model" }, ...models].map((m) => option(m.label, m.state, m.current)).join("");
   $("tiers").innerHTML = tiers.map((t) => tab(t, ` <small>${t.count}</small>`)).join("");
-  const only = (unchanged) => ({ ...state, unchanged, run: null, older: false });
-  $("category").innerHTML = toggle("All engines", !unchanged, only(false)) + toggle("Unchanged", unchanged, only(true));
+  const only = (official) => ({ ...state, official, run: null, older: false });
+  $("category").innerHTML = counts ? toggle("All engines", counts.all, !official, only(false)) + toggle("Official weights", counts.official, official, only(true)) : "";
   $("sortSelect").innerHTML = COLUMNS.map((c) => option(`Sort by ${c.label}`, { ...state, sort: c.key, reverse: false }, c.key === state.sort)).join("");
   for (const id of ["tiers", "category", "race", "sortSelect"]) $(id).hidden = !model;
   if (document.activeElement !== $("search")) $("search").value = q;
 
-  const category = unchanged ? "checkpoint as published, full-precision KV" : "";
-  const nothing = `<p>${unchanged && !q ? "No verified builds yet." : "Nothing matches."} <a href="${esc(writeBoard({ ...state, q: "", unchanged: false, run: null }))}">Show all engines</a></p>`;
+  const category = official ? "official weights" : "";
+  const everything = `<a href="${esc(writeBoard({ ...state, q: "", official: false, run: null }))}">Show all engines</a>`;
+  const nothing = `${counts?.official === 0 && official && !q ? drawClosest(closest, tier) : "<p>Nothing matches.</p>"}<p>${everything}</p>`;
   $("title").textContent = model || "Latest results";
   document.title = `${model || "Latest results"} · SparkModelBench`;
   if (model) {
-    $("found").innerHTML = [units(tier), plural(section?.rows.length || 0, "engine"), category].filter(Boolean).join(" · ");
-    $("race").href = writeLink({ model, tier, use: "everything", unchanged });
+    $("found").innerHTML = [units(tier), section && plural(section.rows.length, "engine")].filter(Boolean).join(" · ");
+    $("race").href = writeLink({ model, tier, use: "everything", official: official && counts.official > 0 });
     $("tables").innerHTML = (section ? drawTable(section) : nothing)
       + (older.count ? `<button type="button" class="secondary" data-key="older" data-go="${esc(writeBoard(older.state))}">${state.older ? "Hide" : "Show"} ${plural(older.count, "other run")}</button>` : "");
   } else {
@@ -328,7 +337,7 @@ function drawRanking() {
   const role = (e) => (e === now.top ? (solo ? "Only entry" : "Top pick") : e === now.left || e === now.rival ? "Racing" : "Race it");
   $("ranking").innerHTML = `<thead><tr>${["Place", "Engine", now.head].map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => {
     const cell = `<td><div class="score"><b>${esc(r.value)}</b><span class="bar"><i style="width:${r.share * 100}%"></i></span><span class="quiet">${role(r.engine)}</span></div></td>`;
-    const setup = `<small><b${r.engine.weights.unchanged ? ' class="unchanged"' : ""}>${esc(r.engine.weights.label)}</b> ${esc([r.badges, r.engine.setup].filter(Boolean).join(". "))}</small>`;
+    const setup = `<small><b${r.engine.weights.official ? ' class="official"' : ""}>${esc(r.engine.weights.label)}</b> ${esc([r.badges, r.engine.setup].filter(Boolean).join(". "))}</small>`;
     return `<tr${r.engine === now.top ? ' class="top"' : ""}><td class="place">${r.place}</td><th scope="row">${button(r, setup)}</th>${cell}</tr>`;
   }).join("")}</tbody>`;
   $("full").href = writeBoard({ ...state, sort: "composite", run: null });
@@ -345,7 +354,7 @@ function drawPick() {
     return;
   }
   const { top, left, rival } = now;
-  const labels = { sparks: sparks(state.tier), model: state.model, use: USES[state.use].label };
+  const labels = { sparks: sparks(state.tier), model: state.model, weights: state.official ? "official weights" : "any weights", use: USES[state.use].label };
   for (const p of document.querySelectorAll(".question .pick")) p.textContent = labels[p.dataset.menu];
   $("answer").textContent = !top.source ? `Top result · ${top.name}` : `Run ${top.name}.`;
   $("build").innerHTML = buildLabel(top);

@@ -30,6 +30,13 @@ def profile_name(entry, result):
     return family
 
 
+def official_weights(run):
+    """The model maker's own release, run unmodified. Somebody else's quant is not official, however good."""
+    maker = re.match(r"https://huggingface\.co/([^/]+/)", PROFILES[run["capabilities"]["profile"]]["source"])
+    return bool(maker) and run["badges"]["native"] and (
+        run["precision"]["target"] == "native" or run["appliance"]["model"].startswith(maker[1]))
+
+
 def image_url(color):
     """Small deterministic PNG fixture, sent inline without any remote URLs."""
     def chunk(kind, data):
