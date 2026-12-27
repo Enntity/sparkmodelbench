@@ -45,13 +45,15 @@ export function readBoard(search, board) {
   const params = new URLSearchParams(search);
   const get = (...names) => names.map((n) => params.get(n)?.trim()).find(Boolean) || "";
   const id = get("run").toLowerCase(), run = id && [...board.byId.values()].find((e) => e.id.toLowerCase() === id);
-  // The original page's run links named only the run, so they open its table. This view's own links say what to show.
-  const alone = params.has("view") ? null : run, named = alone || findModel(board, get("model", "family")), model = named.model || null;
-  const tier = alone ? alone.tier : Number(get("tier").match(/^tp=?(\d)/i)?.[1]) || null;
+  // A link that names only a run opens its leaderboard.
+  const alone = params.has("view") && get("model", "family") ? null : run, named = alone || findModel(board, get("model", "family")), model = named.model || null;
+  const asked = alone ? alone.tier : Number(get("tier").match(/^tp=?(\d)/i)?.[1]) || null;
+  // One leaderboard at a time. Groups are sorted by size, so a model opens on its busiest number of Sparks.
+  const tier = (board.groups.find((g) => g.tier === asked && (!model || g.model === model)) || (model && board.groups.find((g) => g.model === model)))?.tier || null;
   const column = COLUMNS.find((c) => c.key === get("sort")), sort = column || get("sort") === "engine" ? get("sort") : "composite";
   const filter = get("weights", "precision", "fidelity").toLowerCase();
   return {
-    model, tier: board.groups.some((g) => g.tier === tier && (!model || g.model === model)) ? tier : null,
+    model, tier,
     sort, reverse: get("dir") === (lowFirst(sort) ? "desc" : "asc"),
     q: get("q", "search") || named.q || get("hardware") || (Object.hasOwn(OLD_FILTERS, filter) ? OLD_FILTERS[filter] : ""),
     ...(get("features") === "full" && !filter ? { full: true } : {}),
@@ -102,7 +104,7 @@ function toSection(group, engines, state) {
     rows: sorted(engines, state).map((engine) => {
       const place = engine.archived ? "–" : placeIn(ranked, engine), among = placeIn(everyone, engine);
       return {
-        engine, place, medal: (contested && MEDALS[place]) || "", awards: awards(engine), warnings: warningsFor(engine), parts: partsOf(engine),
+        engine, place, of: ranked.length, medal: (contested && MEDALS[place]) || "", awards: awards(engine), warnings: warningsFor(engine), parts: partsOf(engine),
         overall: engine.archived || !everyone.some((e) => e.id === engine.id) || among === place ? "" : `#${among} overall`, note: engine.variant === model ? "" : engine.variant,
         cells: COLUMNS.map((c, i) => {
           const value = c.value(engine);
@@ -119,24 +121,33 @@ export function boardView(board, state) {
   const category = board.groups.flatMap((g) => categoryRuns(g, state)), listed = category.filter((e) => older || !e.archived), words = q.toLowerCase().split(/\s+/);
   const found = listed.filter((e) => words.every((w) => (w === "capped" ? e.words.includes("mhz cap") : e.words.includes(w))));
   const within = (engines, m, t) => engines.filter((e) => (!m || e.model === m) && (!t || e.tier === t));
-  const tab = (label, m, t, current) => ({ label, current, count: within(found, m, t).length, state: { ...state, model: m, tier: t, run: null } });
-  const tiers = [...new Set(board.groups.map((g) => g.tier))].sort(), size = (m) => within(listed, m, null).length;
+  const tab = (label, count, m, t, current) => ({ label, current, count, state: { ...state, model: m, tier: t, q: "", run: null } });
+  const tiers = [...new Set(board.groups.map((g) => g.tier))].sort(), size = (m, t) => within(listed, m, t).length;
+  const busiest = (m) => tiers.reduce((most, t) => (size(m, t) > size(m, most) ? t : most));
   const models = [...new Set(board.groups.map((g) => g.model))].sort((a, b) => size(b) - size(a) || a.localeCompare(b));
   return {
-    // Choosing a tier the model isn't tested on shows every model there, rather than nothing.
-    tiers: [tab("All", model, null, !tier), ...tiers.map((t) => tab(sparks(t), within(listed, model, t).length ? model : null, t, t === tier))],
-    models: [tab("All models", null, tier, !model), ...models.filter((m) => m === model || within(listed, m, tier).length).map((m) => tab(m, m, tier, m === model))],
+    tiers: model ? tiers.filter((t) => t === tier || size(model, t)).map((t) => tab(sparks(t), size(model, t), model, t, t === tier)) : [],
+    models: models.filter((m) => m === model || size(m)).map((m) => tab(m, size(m), m, tier && size(m, tier) ? tier : busiest(m), m === model)),
     older: { count: within(category.filter((e) => e.archived), model, tier).length, state: { ...state, older: !older, run: null } },
     sections: models.flatMap((m) => tiers.map((t) => ({ group: board.groups.find((g) => g.model === m && g.tier === t), engines: within(within(found, model, tier), m, t) })))
       .filter(({ engines }) => engines.length).map(({ group, engines }) => toSection(group, engines, state)),
   };
 }
 
+// Every ranked engine, newest first, with its standing on its own leaderboard.
+export function latest(board, state) {
+  const entries = boardView(board, { ...state, sort: "composite", reverse: false, older: false }).sections.flatMap(({ model, tier, state: own, rows }) => rows.map((row) => ({
+    ...row, model, tier, state: { ...own, q: "", run: row.engine.id }, update: versionsOf(board, row.engine).some((v) => v.date < row.engine.date),
+  })));
+  return entries.sort((a, b) => b.engine.date.localeCompare(a.engine.date) || a.place - b.place || b.of - a.of);
+}
+
+const versionsOf = (board, e) => [...board.byId.values()].filter((x) => x.package === e.package && x.model === e.model && x.tier === e.tier);
 const partsOf = (e) => PARTS.map(([key, label, max]) => ({ key, label, max, points: one(e.pillars[key]), share: e.pillars[key] / max }));
 
 // What opens under a row.
 export function details(board, e) {
-  const versions = [...board.byId.values()].filter((x) => x.package === e.package && x.model === e.model && x.tier === e.tier);
+  const versions = versionsOf(board, e);
   return {
     points: partsOf(e),
     setup: [e.full, e.base ? `Base engine · ${e.base}` : "", e.variant === e.model ? "" : e.variant, e.setup, e.context ? `${whole(e.context)} token context` : ""].filter(Boolean),
