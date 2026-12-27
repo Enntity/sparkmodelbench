@@ -23,7 +23,7 @@ We compare **the serving build people can run**. We welcome original engines, fo
 
 ## Engine families and ranking
 
-Each engine family gets **one ranked row per model and hardware tier**. We select the highest exact SparkIndex among qualifying runs separately for All engines and Unchanged. Full features is a filter and ranks nothing. Exact ties within a family favor the later test date, then the greater run ID. Every valid run keeps its score, credit and receipts. Expand the representative row or show other runs to compare configurations. Only representatives earn ranks, medals and performance awards.
+Each engine family gets **one ranked row per model and hardware tier**. We select the highest exact SparkIndex among qualifying runs separately for All engines and Unchanged. Full features is a badge and ranks nothing. Exact ties within a family favor the later test date, then the greater run ID. Every valid run keeps its score, credit and receipts. Expand the representative row or show other runs to compare configurations. Only representatives earn ranks, medals and performance awards.
 
 - Versions, presets, clocks, context sizes, KV settings, quantizations and weight suppliers stay together. Changing a package name, publisher, repository or wrapper alone cannot create another place. For example, ArcFlash Sprint, Turbo and Quality compete for one place.
 - An independently maintained fork can qualify as a separate family. Link the upstream revision and document substantive implementation changes and how to obtain the fork. Shared upstream code alone does not settle family identity.
@@ -55,7 +55,7 @@ Add these fields alongside the [precision and hardware metadata](README.md#submi
 
 ## Feature support
 
-**All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Unchanged** independently requires [checkpoint and KV fidelity](README.md#serving-precision). A build can qualify for either, both or neither. Always disclose missing features, including on Unchanged entries. All engines and Unchanged each rank the best qualifying run per engine family and approved mode within a model and hardware tier. Full features filters either one and shows a verified build without a place when another run represents its family. These checks add no points and never change overall rankings.
+**All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Unchanged** independently requires [checkpoint and KV fidelity](README.md#serving-precision). A build can qualify for either, both or neither. Always disclose missing features, including on Unchanged entries. All engines and Unchanged each rank the best qualifying run per engine family and approved mode within a model and hardware tier. These checks add no points and never change overall rankings.
 
 Add a `capabilities` object to every new entry. Include every key in the model’s [reference profile](leaderboard/capability_profiles.json). For example, a NemoChonk Nano build with vision turned off and a shorter context window could declare
 

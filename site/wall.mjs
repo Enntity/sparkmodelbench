@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A wall of lights, one per token. Each comes on the moment its engine writes that token.
-import { written } from "./picks.mjs?v=12";
+import { written } from "./picks.mjs?v=13";
 
 const GAP = 24, STRIP = 10, TRAIL = 14;
 const shade = (n) => { const s = Math.sin(n * 91.7) * 43758.5; return s - Math.floor(s); };
