@@ -166,7 +166,7 @@ function categoryRuns(runs) {
 }
 
 export function category(group, state) {
-  return state.unchanged ? group.unchanged : state.full ? group.full : group.all;
+  return state.unchanged ? group.unchanged : group.all;
 }
 
 export function loadBoard(data) {
