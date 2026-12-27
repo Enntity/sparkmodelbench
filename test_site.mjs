@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { FACTS, USES, clock, loadBoard, menu, readLink, view, writeLink, written } from "./site/picks.mjs";
-import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./site/board.mjs";
+import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard } from "./site/board.mjs";
 
 const data = JSON.parse(readFileSync(new URL("./site/data/leaderboard.json", import.meta.url)));
 const board = loadBoard(data);
@@ -324,7 +324,8 @@ test("old links keep their model, tier, order, search and versions", () => {
   assert.equal(read("?model=qwen38-27b").model, "Qwen3.8-27B");
   assert.equal(read("?family=ling").model, "Ling-3.2-air");
   assert.deepEqual([read("?tier=tp2-256gb&model=GLM-5.3-Flash").model, read("?tier=tp2-256gb&model=GLM-5.3-Flash").tier], ["GLM-5.3-Flash", 2]);
-  assert.equal(read("?tier=tp4-512gb&model=Ling-3.2-air").tier, null);
+  assert.equal(read("?tier=tp4-512gb&model=Ling-3.2-air").tier, 1, "a tier the model isn't tested on opens one it is");
+  assert.deepEqual([read("?tier=tp4-512gb").model, read("?tier=tp4-512gb").tier], [null, 4]);
   assert.deepEqual([read("?sort=c4_wall").sort, read("?sort=c4_wall").reverse, read("?sort=c4_wall&dir=desc").reverse, read("?sort=decode_code&dir=asc").reverse], ["c4_wall", false, true, true]);
   assert.equal(read("?sort=constructor").sort, "composite");
   assert.equal(read("?history=1").older, true);
@@ -344,14 +345,21 @@ test("every ?run= link shows its own row, archived runs included", () => {
   }
 });
 
-test("opening a row keeps the other tables in view", () => {
-  const { id } = current[0], v = table(writeBoard({ ...all, run: id }));
-  assert.equal(v.sections.length, table().sections.length);
-  assert.equal(readBoard(writeBoard({ ...all, run: id }), board).run, id);
+test("a model always opens one leaderboard, on its busiest number of Sparks", () => {
+  for (const { model } of board.groups) {
+    const { sections, tiers } = table("?model=" + encodeURIComponent(model));
+    assert.equal(sections.length, 1, model);
+    assert.equal(sections[0].rows.length, Math.max(...tiers.map((t) => t.count)), model);
+  }
+});
+
+test("a link that names only a run opens its leaderboard, whichever version of the page made it", () => {
+  const { id, model_family } = current[0];
+  for (const q of ["?run=" + id, "?view=leaderboard&run=" + id]) assert.deepEqual([readBoard(q, board).model, readBoard(q, board).run], [model_family, id]);
 });
 
 test("leaderboard links round trip", () => {
-  for (const change of [{}, { tier: 4 }, { model: "GLM-5.3-Flash", tier: 2, sort: "decode_code", reverse: true }, { sort: "replay_32k", q: "a b&c", unchanged: true, older: true }, { model: board.byId.get(data.runs[0].id).model, tier: board.byId.get(data.runs[0].id).tier, run: data.runs[0].id }, { run: current[0].id }]) {
+  for (const change of [{}, { tier: 4 }, { model: "GLM-5.3-Flash", tier: 2, sort: "decode_code", reverse: true }, { sort: "replay_32k", q: "a b&c", unchanged: true, older: true }, { model: board.byId.get(data.runs[0].id).model, tier: board.byId.get(data.runs[0].id).tier, run: data.runs[0].id }]) {
     const state = { ...all, ...change };
     assert.ok(opensBoard(writeBoard(state)));
     assert.deepEqual(readBoard(writeBoard(state), board), state);
@@ -368,10 +376,10 @@ test("the whole leaderboard shows each current entry once, best score first", ()
   }
 });
 
-test("the most tested models come first, in the tabs and on the page", () => {
-  const { models, sections } = table(), counts = models.slice(1).map((m) => m.count);
+test("the most tested models come first", () => {
+  const { models, sections } = table(), counts = models.map((m) => m.count);
   assert.deepEqual(counts, [...counts].sort((a, b) => b - a));
-  assert.deepEqual([...new Set(sections.map((s) => s.model))], models.slice(1).map((m) => m.label));
+  assert.deepEqual([...new Set(sections.map((s) => s.model))], models.map((m) => m.label));
 });
 
 test("a wait too short to show is not rounded to nothing", () => {
@@ -506,7 +514,7 @@ test("a search never changes an entry's place, and no category changes its score
 });
 
 test("the Unchanged category ranks only unchanged engines, each table from first place", () => {
-  const { sections, tiers, models, older } = table("?view=leaderboard&weights=unchanged"), eligible = data.runs.filter((r) => r.badges.unchanged);
+  const { sections, models, older } = table("?view=leaderboard&weights=unchanged"), eligible = data.runs.filter((r) => r.badges.unchanged);
   const packages = new Map();
   for (const r of eligible) {
     const key = JSON.stringify([r.package, r.model_family, r.tp_tier]), old = packages.get(key);
@@ -520,8 +528,7 @@ test("the Unchanged category ranks only unchanged engines, each table from first
     assert.equal(rows[0].medal, rows.length > 1 ? "gold" : "");
     assert.ok(rows.every((r) => r.awards.every((a) => a.label !== "Best unchanged")));
   }
-  assert.equal(tiers[0].count, entries.length);
-  assert.ok(models.slice(1).every((m) => m.count > 0) && models.slice(1).every((m, i, a) => !i || a[i - 1].count >= m.count));
+  assert.equal(models.reduce((n, m) => n + m.count, 0), entries.length);
   assert.equal(older.count, eligible.length - entries.length);
 });
 
@@ -533,11 +540,37 @@ test("older versions join unranked and name what replaced them", () => {
 });
 
 test("tabs count what they open, and never open an empty table", () => {
-  for (const q of ["", "?tier=tp4-512gb", "?model=GLM-5.3-Flash", "?history=1"]) {
-    const { tiers, models } = table(q);
-    for (const tab of [...tiers, ...models]) assert.equal(boardView(board, tab.state).sections.reduce((n, s) => n + s.rows.length, 0), tab.count, tab.label);
-    for (const tabs of [tiers, models]) assert.equal(tabs.filter((t) => t.current).length, 1);
+  for (const q of ["", "?tier=tp4-512gb", "?model=GLM-5.3-Flash", "?model=GLM-5.3-Flash&history=1", "?model=Ling-3.2-air&weights=unchanged"]) {
+    const { tiers, models } = table(q), chosen = readBoard(q, board).model;
+    for (const tab of tiers) assert.equal(boardView(board, tab.state).sections[0].rows.length, tab.count, tab.label);
+    for (const tab of models) assert.equal(boardView(board, tab.state).sections.length, 1, tab.label);
+    for (const tabs of [tiers, models]) assert.equal(tabs.filter((t) => t.current).length, chosen ? 1 : 0);
   }
+});
+
+const feed = (q = "") => latest(board, readBoard(q, board));
+
+test("the feed lists every ranked engine once, newest first, with the place its leaderboard gives it", () => {
+  const entries = feed(), dates = entries.map((e) => e.engine.date);
+  assert.deepEqual(entries.map((e) => e.engine.id).sort(), current.map((r) => r.id).sort());
+  assert.deepEqual(dates, [...dates].sort().reverse());
+  for (const { engine, model, tier, place, of, medal, state } of entries) {
+    const { rows } = boardView(board, state).sections[0], row = rows.find((r) => r.engine.id === engine.id);
+    assert.deepEqual([model, tier, place, of, medal], [engine.model, engine.tier, row.place, rows.length, row.medal], engine.id);
+    assert.equal(state.run, engine.id);
+  }
+});
+
+test("the feed says whether an entry replaced an earlier version", () => {
+  const b = small(run("Same", { package: "p", date: "2026-12-20" }), run("Older", { package: "p", date: "2026-12-10", is_current_best: false }), run("Alone", { package: "q", date: "2026-12-21" }));
+  assert.deepEqual(latest(b, readBoard("", b)).map((e) => [e.engine.name, e.update]), [["Alone", false], ["Same", true]]);
+});
+
+test("the feed narrows by search, Sparks and category, and ignores table order", () => {
+  assert.ok(feed("?tier=tp4").length && feed("?tier=tp4").every((e) => e.tier === 4));
+  assert.ok(feed("?weights=unchanged").length && feed("?weights=unchanged").every((e) => e.engine.weights.unchanged));
+  assert.ok(feed("?q=sparkseek").length && feed("?q=sparkseek").every((e) => e.engine.words.includes("sparkseek")));
+  assert.deepEqual(feed("?sort=decode_code&history=1").map((e) => e.engine.id), feed().map((e) => e.engine.id));
 });
 
 test("every row and its details read cleanly", () => {

@@ -784,13 +784,14 @@ PHOTO = "?view=leaderboard&model=DeepSeek-V4.1-Flash&tier=tp4"
 PHOTO_CSS = """
 body { zoom: 1.4; overflow: hidden; }
 .page { padding: 0 14px; }
-.topbar { padding: 11px 6px; }
+.topbar { padding: 6px; }
 .topbar::after { content: "enntity.github.io/sparkmodelbench"; color: var(--left); font-weight: 600; }
 .brand { font-size: 24px; }
-.views, .nav, .icon, .filters, .list-head a[href*="tier=tp"]:not([data-key]) { display: none; }
-#board section { padding: 14px 18px 0; }
+.views, .nav, .icon, .filters, #race, #search, #sortSelect, [data-key="older"] { display: none; }
+#board section { padding: 9px 18px 0; }
+.list-head { margin: 0; }
 section::before { mask: none; }
-.board .row > * { padding-block: 9px; }
+.board .row > * { padding-block: 3px; }
 .row:nth-child(n+4), .legend, .scoring, footer { display: none; }
 .board :is(th, td):is(:nth-child(5), :nth-child(6), :nth-child(9), :nth-child(10), :nth-child(12)) { display: none; }
 """
