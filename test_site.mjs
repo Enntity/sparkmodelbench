@@ -25,7 +25,7 @@ const scored = (id, total, code, over = {}) => {
   return r;
 };
 const small = (...runs) => loadBoard({ runs });
-const at = (b, over = {}) => view(b, { model: "M-1", tier: 1, use: "everything", unchanged: false, run: null, left: null, ...over });
+const at = (b, over = {}) => view(b, { model: "M-1", tier: 1, use: "everything", official: false, run: null, left: null, ...over });
 
 test("a bad or hostile link falls back to a real view", () => {
   for (const q of ["", "?model=nope&tier=tp9", "?for=constructor&run=__proto__&tier=tp1", "?tier=tp1&model=%3Cscript%3E", "?tier=tp4&model=Ling-3.2-air", "?%E0%A4%A"]) {
@@ -36,18 +36,18 @@ test("a bad or hostile link falls back to a real view", () => {
 });
 
 test("links round trip", () => {
-  for (const { model, tier } of board.groups) for (const use of Object.keys(USES)) for (const unchanged of [false, true]) {
+  for (const { model, tier } of board.groups) for (const use of Object.keys(USES)) for (const official of [false, true]) {
     const { engines } = board.groups.find((g) => g.model === model && g.tier === tier);
     for (const [left, run] of [[null, null], [engines[0].id, null], [engines[0].id, engines.at(-1).id]]) {
-      const state = { model, tier, use, unchanged, run, left };
+      const state = { model, tier, use, official, run, left };
       assert.deepEqual(open(writeLink(state)), state);
     }
   }
 });
 
 test("every view of the real board reads cleanly", () => {
-  for (const { model, tier, engines } of board.groups) for (const use of Object.keys(USES)) for (const unchanged of [false, true]) for (const rival of [null, ...engines]) {
-    const v = view(board, { model, tier, use, unchanged, run: rival && rival.id });
+  for (const { model, tier, engines } of board.groups) for (const use of Object.keys(USES)) for (const official of [false, true]) for (const rival of [null, ...engines]) {
+    const v = view(board, { model, tier, use, official, run: rival && rival.id });
     const text = JSON.stringify([v.reason, v.weights.says, v.weights.offer, v.weights.action, v.cautions, v.races.map((r) => [r.name, r.title, r.note]), v.facts.map(({ shares, ...f }) => f),
       v.rows.map(({ engine, ...row }) => [engine.name, engine.setup, row])]);
     assert.doesNotMatch(text, /undefined|NaN|null|\[object|[−+]0\.000/, `${model}/${tier}/${use}`);
@@ -188,18 +188,18 @@ test("any two engines can race while the answer stays the same", () => {
 
 test("each side of the race has a menu, and choosing the other side's engine swaps them", () => {
   const b = small(scored("A", 90, 50), scored("B", 80, 50), scored("C", 70, 50));
-  const state = { model: "M-1", tier: 1, use: "everything", unchanged: false, run: null, left: null };
+  const state = { model: "M-1", tier: 1, use: "everything", official: false, run: null, left: null };
   const pick = (side, name, from = state) => { const v = view(b, menu(side, b, from).find((o) => o.label === name).state); return [v.left.name, v.rival.name]; };
   assert.deepEqual(menu("rival", b, state).map((o) => [o.label, o.current]), [["A", false], ["B", true], ["C", false]]);
-  assert.match(menu("left", b, state)[0].note, /^90\.0 · Altered weights/);
+  assert.match(menu("left", b, state)[0].note, /^90\.0 · Modified weights/);
   assert.deepEqual(pick("rival", "C"), ["A", "C"]);
   assert.deepEqual(pick("left", "C"), ["C", "B"]);
   assert.deepEqual(pick("left", "B"), ["B", "A"]);
   assert.deepEqual(pick("rival", "A"), ["B", "A"]);
 });
 
-test("a lone unchanged engine still has someone to race", () => {
-  assert.equal(at(small(scored("Fast", 90, 100), scored("Exact", 80, 100, exact)), { unchanged: true }).rival.name, "Fast");
+test("a lone engine on official weights still has someone to race", () => {
+  assert.equal(at(small(scored("Fast", 90, 100), scored("Exact", 80, 100, exact)), { official: true }).rival.name, "Fast");
 });
 
 test("cautions explain the badges, temperature and missing evidence", () => {
@@ -221,11 +221,22 @@ test("clock policy and non-DGX hardware are visible on the row", () => {
 });
 
 test("menus always land on a tested combination", () => {
-  for (const { model, tier } of board.groups) for (const kind of ["sparks", "model", "use", "left", ...(board.groups.find((g) => g.model === model && g.tier === tier).engines.length > 1 ? ["rival"] : [])]) {
-    const options = menu(kind, board, { model, tier, use: "everything", run: null, left: null });
+  for (const { model, tier } of board.groups) for (const official of [false, true]) for (const kind of ["sparks", "model", "weights", "use", "left", ...(board.groups.find((g) => g.model === model && g.tier === tier).engines.length > 1 ? ["rival"] : [])]) {
+    if (official && !board.groups.find((g) => g.model === model && g.tier === tier).official.length) continue;
+    const options = menu(kind, board, { model, tier, use: "everything", official, run: null, left: null });
     assert.equal(options.filter((o) => o.current).length, 1);
-    for (const o of options) assert.ok(view(board, o.state).top);
+    for (const o of options) assert.ok(view(board, o.state).top && (!view(board, o.state).emptyCategory || kind === "weights"), o.label);
   }
+});
+
+test("the question asks which weights, and keeps the answer only where an engine runs them", () => {
+  const state = { model: "DeepSeek-V4.1-Flash", tier: 2, use: "code", official: true, run: null, left: null };
+  assert.deepEqual(menu("weights", board, state).map((o) => [o.label, o.current, o.state.official]), [["Any weights", false, false], ["Official weights", true, true]]);
+  const models = Object.fromEntries(menu("model", board, state).map((o) => [o.label, o]));
+  assert.deepEqual([models["Inkling-2-Mini"].state.official, models["GLM-5.3-Flash"].state.official], [true, false]);
+  assert.match(models["GLM-5.3-Flash"].note, /none on official weights/);
+  assert.equal(models["Inkling-2-Mini"].note, `${view(board, models["Inkling-2-Mini"].state).rows.length} engines on official weights`);
+  assert.match(menu("weights", board, models["GLM-5.3-Flash"].state)[1].note, /None here yet/);
 });
 
 test("facts cover both directions of better", () => {
@@ -237,44 +248,48 @@ test("facts cover both directions of better", () => {
   assert.equal(facts["Reads a 32K prompt"], "rival");
 });
 
-/* Unchanged weights */
+/* Official weights */
 
-const exact = { capabilities: { status: "complete" }, badges: { native: true, lossy: null, incomplete: null }, checkpoint_use: "as_shipped" };
-const quant = (model) => ({ ...exact, precision: { target: "reduced", kv: "bf16" }, appliance: { model } });
+const exact = { capabilities: { status: "complete" }, badges: { native: true, official: true, lossy: null, incomplete: null }, checkpoint_use: "as_shipped" };
+const quant = (model) => ({ ...exact, badges: { ...exact.badges, official: false }, precision: { target: "reduced", kv: "bf16" }, appliance: { model } });
 const label = (over) => at(small(run("A", over))).top.weights.label;
 
-test("one plain line says whose weights an engine runs, and whether it changes them", () => {
-  assert.equal(label(exact), "Original weights, unchanged");
-  assert.equal(label(quant("nvidia/M-1-FP4-Local")), "nvidia FP4-Local quant, unchanged");
-  assert.equal(label(quant("unsloth/M-1-GGUF (UD-Q4_K_XL MTP)")), "unsloth UD-Q4_K_XL quant, unchanged");
-  assert.equal(label(quant("bartowski/M-1-GGUF (M-1-Q4_K_M, text)")), "bartowski Q4_K_M quant, unchanged");
-  assert.equal(label(quant("a local folder")), "Quantized weights, unchanged");
+test("one plain label says whose weights an engine runs, and whether it modifies them", () => {
+  assert.equal(label(exact), "Official weights");
+  assert.equal(label(quant("nvidia/M-1-FP4-Local")), "NVIDIA FP4-Local quant");
+  assert.equal(label(quant("unsloth/M-1-GGUF (UD-Q4_K_XL MTP)")), "unsloth UD-Q4_K_XL quant");
+  assert.equal(label(quant("bartowski/M-1-GGUF (M-1-Q4_K_M, text)")), "bartowski Q4_K_M quant");
+  assert.equal(label(quant("a local folder")), "Unidentified checkpoint");
   assert.equal(label({ checkpoint_use: "as_shipped", precision: { target: "native", kv: "fp8" } }), "Compressed KV cache: FP8");
-  assert.equal(label({}), "Altered weights or math");
+  assert.equal(label({}), "Modified weights or math");
   assert.equal(label({ checkpoint_use: "unknown" }), "Weights not verified");
 });
 
-test("every unchanged quant on the real board is named from its receipt", () => {
+test("official weights on the real board come from the model’s maker, and every other quant names its publisher", () => {
   for (const r of data.runs) {
     const { weights } = board.byId.get(r.id);
-    assert.equal(weights.unchanged, r.badges.native, r.id);
-    assert.equal(weights.unchanged, r.badges.unchanged, r.id);
-    if (r.badges.native && r.precision.target === "reduced") assert.match(weights.label, /^[\w.-]+ [\w.-]+ quant, unchanged$/, r.id);
+    assert.equal(weights.official, r.badges.official, r.id);
+    if (r.badges.official) assert.ok(r.badges.native, r.id);
+    else if (r.badges.native && r.precision.target === "reduced") assert.match(weights.label, /^[\w.-]+ [\w.-]+ quant$/, r.id);
   }
+  const labels = (word) => new Set(data.runs.filter((r) => r.appliance.model.startsWith(word)).map((r) => board.byId.get(r.id).weights.official));
+  assert.deepEqual([...labels("openbmb/")], [true], "a maker’s own quant is official");
+  assert.deepEqual([...labels("nvidia/Qwen")].includes(true), false, "a big publisher is still not the maker");
+  assert.deepEqual([...labels("Nemotron Super VL")], [false], "an unidentified release is not official");
 });
 
-test("an altered pick offers the best unchanged engine and what it costs", () => {
+test("a modified pick offers the best engine on official weights and what it costs", () => {
   const b = small(scored("Fast", 90, 100), scored("Exact", 88.5, 75, exact), scored("Slower", 80, 60, exact));
   const { weights } = at(b);
-  assert.match(weights.says, /alters/);
+  assert.match(weights.says, /modifies/);
   assert.match(weights.offer, /scores 88\.5, 1\.5 points lower, and writes code 25% slower/);
   assert.equal(weights.action, "Run Exact instead");
-  assert.deepEqual(weights.next, { model: "M-1", tier: 1, use: "everything", unchanged: true, run: "Fast", left: null });
+  assert.deepEqual(weights.next, { model: "M-1", tier: 1, use: "everything", official: true, run: "Fast", left: null });
   const chosen = at(b, weights.next);
   assert.deepEqual([chosen.top.name, chosen.rival.name], ["Exact", "Fast"]);
   assert.deepEqual(chosen.rows.map((r) => r.engine.name), ["Exact", "Slower"]);
-  assert.match(chosen.title, /2 unchanged engines/);
-  assert.equal(chosen.weights.next.unchanged, false);
+  assert.match(chosen.title, /2 engines on official weights/);
+  assert.equal(chosen.weights.next.official, false);
 });
 
 test("a mode stays in the name, because it changes what you run", () => {
@@ -289,22 +304,22 @@ test("the cost follows the use", () => {
   assert.match(at(unmeasured, { use: "code" }).weights.offer, /hasn’t been measured on this/);
 });
 
-test("an unchanged pick needs no second answer", () => {
+test("a pick on official weights needs no second answer", () => {
   const { weights } = at(small(scored("Exact", 90, 100, exact), scored("Other", 80, 100)));
-  assert.match(weights.says, /original weights, unchanged/);
+  assert.match(weights.says, /official weights/);
   assert.equal(weights.next, null);
 });
 
-test("with no unchanged engine the page says so and keeps the normal ranking", () => {
-  const v = at(small(scored("A", 90, 100), scored("B", 80, 100)), { unchanged: true });
-  assert.match(v.weights.offer, /No engine here is verified as serving this checkpoint unchanged/);
+test("with no official weights the page says so and keeps the normal ranking", () => {
+  const v = at(small(scored("A", 90, 100), scored("B", 80, 100)), { official: true });
+  assert.match(v.weights.offer, /No engine here runs the official weights yet/);
   assert.equal(v.weights.next, null);
   assert.equal(v.rows.length, 2);
 });
 
-test("the only unchanged engine is not called the only engine", () => {
-  const v = at(small(scored("Fast", 90, 100), scored("Exact", 80, 100, exact)), { unchanged: true });
-  assert.match(v.reason, /only engine verified as serving this checkpoint unchanged/);
+test("the only engine on official weights is not called the only engine", () => {
+  const v = at(small(scored("Fast", 90, 100), scored("Exact", 80, 100, exact)), { official: true });
+  assert.match(v.reason, /only engine running the official weights/);
 });
 
 /* The leaderboard view */
@@ -315,7 +330,7 @@ const ids = (section) => section.rows.map((r) => r.engine.id);
 
 test("the bare page and links shared from the old page open the leaderboard, pick links open the pick", () => {
   for (const q of ["", "?utm_source=x", "?model=Qwen3.8-Flash-Next", "?tier=tp2-256gb&model=GLM-5.3-Flash", "?run=" + data.runs[0].id, "?sort=c8_agg", "?q=vllm", "?history=1", "?hardware=DGX+Spark", "?view=leaderboard", "?view=leaderboard&tier=tp4"]) assert.equal(opensBoard(q), true, q);
-  for (const q of ["?view=pick", "?model=GLM-5.3-Flash&tier=tp2", "?model=GLM-5.3-Flash&tier=tp2&run=x&left=y&weights=unchanged"]) assert.equal(opensBoard(q), false, q);
+  for (const q of ["?view=pick", "?model=GLM-5.3-Flash&tier=tp2", "?model=GLM-5.3-Flash&tier=tp2&run=x&left=y&weights=official"]) assert.equal(opensBoard(q), false, q);
   for (const { model, tier } of board.groups) assert.equal(opensBoard(writeLink({ ...open(""), model, tier })), false);
 });
 
@@ -329,7 +344,7 @@ test("old links keep their model, tier, order, search and versions", () => {
   assert.deepEqual([read("?sort=c4_wall").sort, read("?sort=c4_wall").reverse, read("?sort=c4_wall&dir=desc").reverse, read("?sort=decode_code&dir=asc").reverse], ["c4_wall", false, true, true]);
   assert.equal(read("?sort=constructor").sort, "composite");
   assert.equal(read("?history=1").older, true);
-  for (const q of ["?fidelity=native", "?precision=lossless", "?weights=unchanged"]) assert.equal(read(q).unchanged, true, q);
+  for (const q of ["?fidelity=native", "?precision=lossless", "?weights=unchanged", "?weights=official"]) assert.equal(read(q).official, true, q);
   assert.equal(read("?fidelity=red").q, "drift");
   assert.deepEqual([read("?model=lingsante").model, read("?model=lingsante").q], ["Ling-3.2-air", "lingsante"]);
   assert.ok(table("?model=lingsante").sections[0].rows.every((r) => r.engine.variant.startsWith("LingSante")));
@@ -359,7 +374,7 @@ test("a link that names only a run opens its leaderboard, whichever version of t
 });
 
 test("leaderboard links round trip", () => {
-  for (const change of [{}, { tier: 4 }, { model: "GLM-5.3-Flash", tier: 2, sort: "decode_code", reverse: true }, { sort: "replay_32k", q: "a b&c", unchanged: true, older: true }, { model: board.byId.get(data.runs[0].id).model, tier: board.byId.get(data.runs[0].id).tier, run: data.runs[0].id }]) {
+  for (const change of [{}, { tier: 4 }, { model: "GLM-5.3-Flash", tier: 2, sort: "decode_code", reverse: true }, { sort: "replay_32k", q: "a b&c", official: true, older: true }, { model: board.byId.get(data.runs[0].id).model, tier: board.byId.get(data.runs[0].id).tier, run: data.runs[0].id }]) {
     const state = { ...all, ...change };
     assert.ok(opensBoard(writeBoard(state)));
     assert.deepEqual(readBoard(writeBoard(state), board), state);
@@ -409,7 +424,7 @@ test("the best speed among the engines ranked together is marked, whatever the s
   assert.deepEqual([cell(old, "B").best, cell(old, "C (archived)").best, cell(old, "C (archived)").share], [true, false, 1]);
   const pair = small(scored("A", 90, 50, exact), scored("B", 80, 100), scored("C", 70, 40, exact));
   assert.equal(cell(boardView(pair, { ...all, q: "A" }).sections[0].rows, "A").best, false);
-  assert.deepEqual(boardView(pair, { ...all, unchanged: true }).sections[0].rows.map((r) => [r.engine.name, cell([r], r.engine.name).best, cell([r], r.engine.name).share]), [["A", true, 1], ["C", false, 0.8]]);
+  assert.deepEqual(boardView(pair, { ...all, official: true }).sections[0].rows.map((r) => [r.engine.name, cell([r], r.engine.name).best, cell([r], r.engine.name).share]), [["A", true, 1], ["C", false, 0.8]]);
 });
 
 const prizes = (b, over = {}) => Object.fromEntries(boardView(b, { ...all, ...over }).sections[0].rows.map((r) => [r.engine.name, [r.medal, ...r.awards.map((a) => a.label)]]));
@@ -428,9 +443,9 @@ test("award badges name the engine that leads its category, and a search never h
   const a = over(scored("A", 90, 50), { quality: tasks(12), c4: { ...four(20, 1, 1, 1, 1), all_complete: true } });
   const b = over(scored("B", 80, 100, exact), { quality: tasks(11), c4: { ...four(30, 1, 1, 1, 1), all_complete: true } });
   const c = over(scored("C", 70, 40, exact), { quality: tasks(11), prefill: {} });
-  assert.deepEqual(prizes(small(a, b, c)), { A: ["gold", "Every task passed", "Fastest 4 at once", "Fastest reader"], B: ["silver", "Best unchanged", "Fastest code", "Fastest reader"], C: ["bronze"] });
-  assert.deepEqual(prizes(small(a, b, c), { q: "b" }), { B: ["silver", "Best unchanged", "Fastest code", "Fastest reader"] });
-  assert.deepEqual(prizes(small(a, b, c), { unchanged: true }), { B: ["gold", "Fastest code"], C: ["silver"] }, "Unchanged is its own contest");
+  assert.deepEqual(prizes(small(a, b, c)), { A: ["gold", "Every task passed", "Fastest 4 at once", "Fastest reader"], B: ["silver", "Best official", "Fastest code", "Fastest reader"], C: ["bronze"] });
+  assert.deepEqual(prizes(small(a, b, c), { q: "b" }), { B: ["silver", "Best official", "Fastest code", "Fastest reader"] });
+  assert.deepEqual(prizes(small(a, b, c), { official: true }), { B: ["gold", "Fastest code"], C: ["silver"] }, "Official weights is its own contest");
   const cut = over(a, { c4: { ...four(20, 1, 1, 1, 1), all_complete: false } });
   assert.ok(Object.values(prizes(small(cut, b, c))).every((won) => !won.includes("Fastest 4 at once")), "replies that were cut short win nothing");
   const d = over(scored("D", 60, 60), {}), wild = over(scored("Wild", 95, 0), { decode: { code: { tokens_s: 900, gate_passed: 1, gate_total: 5 } }, prefill: { 32768: { cold_ttft_s: 1, cold_tokens_s: 99999, cold_cache_verified: false } } });
@@ -468,7 +483,7 @@ test("a cold read that could not be verified is starred, left out of the race an
 test("nothing starred on the real board is a badge winner or the pick for its use", () => {
   const fields = { code: "code", documents: "read" };
   for (const { model, tier, engines } of board.groups) for (const use in fields) {
-    const v = view(board, { model, tier, use, unchanged: false, run: null, left: null });
+    const v = view(board, { model, tier, use, official: false, run: null, left: null });
     if (engines.some((e) => e[fields[use]] && !e.stars[fields[use]])) assert.equal(v.top.stars[fields[use]], undefined, `${model}/${tier}/${use}`);
   }
   for (const { rows } of table().sections) for (const { engine, awards } of rows) for (const c of COLUMNS) if (engine.stars[c.field] && c.award) assert.ok(!awards.some((a) => a.label === c.award), engine.id);
@@ -499,22 +514,22 @@ test("search needs every word and looks at engines, models, weights and setup", 
   const found = (q) => boardView(b, { ...all, q }).sections.flatMap((s) => s.rows.map((r) => r.engine.name));
   assert.deepEqual(found("quick"), ["Quick Engine"]);
   assert.deepEqual(found("ENGINE m-1").length, 2);
-  assert.deepEqual(found("zgx unchanged"), ["Slow Engine"]);
+  assert.deepEqual(found("zgx official"), ["Slow Engine"]);
   assert.deepEqual(found("2200 mhz"), ["Quick Engine"]);
   assert.deepEqual(found("quick zgx"), []);
   const clocks = small(run("A", { gpu_clock_limit_mhz: 2200 }), run("B", { gpu_clock_capped: false }), run("C"));
   for (const [q, names] of [["capped", ["A"]], ["uncapped", ["B"]]]) assert.deepEqual(boardView(clocks, { ...all, q }).sections.flatMap((s) => s.rows.map((r) => r.engine.name)), names);
-  assert.deepEqual(boardView(b, { ...all, unchanged: true }).sections[0].rows.map((r) => r.engine.name), ["Slow Engine"]);
+  assert.deepEqual(boardView(b, { ...all, official: true }).sections[0].rows.map((r) => r.engine.name), ["Slow Engine"]);
 });
 
 test("a search never changes an entry's place, and no category changes its score", () => {
   const rows = (q) => table(q).sections.flatMap((s) => s.rows), everyone = new Map(rows("").map((r) => [r.engine.id, r]));
   for (const r of rows("?view=leaderboard&q=2200")) assert.deepEqual([r.place, r.medal, r.awards], [everyone.get(r.engine.id).place, everyone.get(r.engine.id).medal, everyone.get(r.engine.id).awards]);
-  for (const r of rows("?view=leaderboard&weights=unchanged").filter((x) => everyone.has(x.engine.id))) assert.deepEqual([r.cells[0].text, r.overall], [everyone.get(r.engine.id).cells[0].text, everyone.get(r.engine.id).place === r.place ? "" : `#${everyone.get(r.engine.id).place} overall`]);
+  for (const r of rows("?view=leaderboard&weights=official").filter((x) => everyone.has(x.engine.id))) assert.deepEqual([r.cells[0].text, r.overall], [everyone.get(r.engine.id).cells[0].text, everyone.get(r.engine.id).place === r.place ? "" : `#${everyone.get(r.engine.id).place} overall`]);
 });
 
-test("the Unchanged category ranks only unchanged engines, each table from first place", () => {
-  const { sections, models, older } = table("?view=leaderboard&weights=unchanged"), eligible = data.runs.filter((r) => r.badges.unchanged);
+test("the Official weights category ranks only official weights, each table from first place", () => {
+  const { sections, models, older } = table("?view=leaderboard&weights=official"), eligible = data.runs.filter((r) => r.badges.official);
   const packages = new Map();
   for (const r of eligible) {
     const key = JSON.stringify([r.engine_family, r.ranking_mode, r.model_family, r.tp_tier]), old = packages.get(key);
@@ -526,7 +541,7 @@ test("the Unchanged category ranks only unchanged engines, each table from first
   for (const { rows } of sections) {
     assert.deepEqual(rows.map((r) => r.place), rows.map((r) => 1 + rows.filter((x) => x.engine.index > r.engine.index).length));
     assert.equal(rows[0].medal, rows.length > 1 ? "gold" : "");
-    assert.ok(rows.every((r) => r.awards.every((a) => a.label !== "Best unchanged")));
+    assert.ok(rows.every((r) => r.awards.every((a) => a.label !== "Best official")));
   }
   assert.equal(models.reduce((n, m) => n + m.count, 0), entries.length);
   assert.equal(older.count, eligible.length - entries.length);
@@ -539,11 +554,14 @@ test("older versions join unranked and name what replaced them", () => {
   assert.equal(table().older.count, data.runs.length - current.length);
 });
 
-test("tabs count what they open, and never open an empty table", () => {
-  for (const q of ["", "?tier=tp4-512gb", "?model=GLM-5.3-Flash", "?model=GLM-5.3-Flash&history=1", "?model=Ling-3.2-air&weights=unchanged"]) {
+test("tabs count what they open, and only official weights can be missing", () => {
+  for (const q of ["", "?tier=tp4-512gb", "?model=GLM-5.3-Flash", "?model=GLM-5.3-Flash&history=1", "?model=Ling-3.2-air&weights=official"]) {
     const { tiers, models } = table(q), chosen = readBoard(q, board).model;
-    for (const tab of tiers) assert.equal(boardView(board, tab.state).sections[0].rows.length, tab.count, tab.label);
-    for (const tab of models) assert.equal(boardView(board, tab.state).sections.length, 1, tab.label);
+    for (const tab of tiers) assert.equal(boardView(board, tab.state).sections[0]?.rows.length || 0, tab.count, tab.label);
+    for (const tab of models) {
+      const v = boardView(board, tab.state);
+      assert.equal(v.sections.length, tab.state.official && !v.counts.official ? 0 : 1, tab.label);
+    }
     for (const tabs of [tiers, models]) assert.equal(tabs.filter((t) => t.current).length, chosen ? 1 : 0);
   }
 });
@@ -568,7 +586,7 @@ test("the feed says whether an entry replaced an earlier version", () => {
 
 test("the feed narrows by search, Sparks and category, and ignores table order", () => {
   assert.ok(feed("?tier=tp4").length && feed("?tier=tp4").every((e) => e.tier === 4));
-  assert.ok(feed("?weights=unchanged").length && feed("?weights=unchanged").every((e) => e.engine.weights.unchanged));
+  assert.ok(feed("?weights=official").length && feed("?weights=official").every((e) => e.engine.weights.official));
   assert.ok(feed("?q=sparkseek").length && feed("?q=sparkseek").every((e) => e.engine.words.includes("sparkseek")));
   assert.deepEqual(feed("?sort=decode_code&history=1").map((e) => e.engine.id), feed().map((e) => e.engine.id));
 });
@@ -612,15 +630,15 @@ test("a supplied URL never overrides missing access or becomes a download for a 
   assert.equal(at(small(run("X", { base_engine: "Atlas" }))).top.source, "https://example.com/X");
 });
 
-test("Unchanged is independent of feature support and keeps limitations visible", () => {
+test("Official weights is independent of feature support and keeps limitations visible", () => {
   const plain = run("Text only", { ...exact, capabilities: { status: "limited", features: { vision: "disabled" } } });
   const unknown = run("No evidence", { ...exact, capabilities: undefined });
   const b = small(plain, unknown);
-  assert.equal(boardView(b, { ...all, unchanged: true }).sections[0].rows.length, 2);
-  assert.equal(at(b, { unchanged: true }).emptyCategory, false);
+  assert.equal(boardView(b, { ...all, official: true }).sections[0].rows.length, 2);
+  assert.equal(at(b, { official: true }).emptyCategory, false);
   assert.equal(b.byId.get(plain.id).support.summary, "Vision disabled");
   assert.equal(b.byId.get(unknown.id).support.summary, "Features unverified");
-  assert.match(b.byId.get(plain.id).weights.label, /unchanged/);
+  assert.match(b.byId.get(plain.id).weights.label, /Official/);
 });
 
 test("Full features is a badge: links to the old filter open the whole board and the plain pick", () => {
@@ -630,13 +648,34 @@ test("Full features is a badge: links to the old filter open the whole board and
   assert.ok(current.some((r) => board.byId.get(r.id).support.summary === "Full features"));
 });
 
-test("Unchanged independently chooses one eligible run across packages in the same family", () => {
+test("a board without official weights offers other quants run as published, best first and without a new place", () => {
+  const b = small(scored("Fast", 90, 100), scored("Mild", 70, 100, quant("nvidia/M-1-NVFP4")), scored("Best", 80, 100, quant("unsloth/M-1-GGUF (Q4)")));
+  const v = boardView(b, { ...all, model: "M-1", tier: 1, official: true });
+  assert.deepEqual([v.sections.length, v.counts], [0, { all: 3, official: 0 }]);
+  assert.deepEqual(v.closest.map((r) => [r.engine.name, r.place, r.of]), [["Best", 2, 3], ["Mild", 3, 3]]);
+  assert.deepEqual([v.closest[0].state.official, v.closest[0].state.run], [false, "Best"]);
+  assert.deepEqual(boardView(b, { ...all, model: "M-1", tier: 1 }).closest, []);
+  const family = { engine_family: "same", package: "org/engine" }, beaten = small(scored("Turbo", 90, 1, family), scored("Plain", 60, 1, { ...quant("nvidia/M-1-NVFP4"), ...family, is_current_best: false }));
+  assert.deepEqual(boardView(beaten, { ...all, model: "M-1", tier: 1, official: true }).closest.map((r) => [r.engine.name, r.place, r.medal, r.state.older]), [["Plain", "–", "", true]]);
+  assert.deepEqual(boardView(small(scored("A", 90, 1, exact), scored("B", 80, 1, quant("x/M-1-Q4"))), { ...all, model: "M-1", tier: 1, official: true }).closest, []);
+});
+
+test("switching to Official weights keeps every model and hardware size in the menu", () => {
+  for (const model of [null, "GLM-5.3-Flash", "DeepSeek-V4.1-Flash"]) {
+    const [every, official] = [false, true].map((official) => boardView(board, { ...all, model, tier: model && 2, official }));
+    assert.deepEqual(official.models.map((m) => m.label), every.models.map((m) => m.label));
+    assert.deepEqual(official.tiers.map((t) => t.label), every.tiers.map((t) => t.label));
+    for (const m of official.models) assert.ok(board.groups.some((g) => g.model === m.state.model && g.tier === m.state.tier), m.label);
+  }
+});
+
+test("Official weights independently chooses one eligible run across packages in the same family", () => {
   const alt = { engine_family: "same", package: "org/engine", is_current_best: false };
   const b = small(scored("Stripped", 95, 120, { engine_family: "same", package: "org/engine@turbo" }),
     scored("Full", 91, 110, { ...alt, capabilities: { status: "complete" } }),
     scored("Stock", 84, 100, { ...alt, ...exact, capabilities: { status: "limited" } }),
     scored("Older", 70, 90, { ...alt, ...exact }));
-  for (const [query, id] of [["", "Stripped"], ["&weights=unchanged", "Stock"]]) {
+  for (const [query, id] of [["", "Stripped"], ["&weights=official", "Stock"]]) {
     const state = readBoard("?view=leaderboard" + query, b);
     const rows = boardView(b, state).sections[0].rows;
     assert.deepEqual(rows.map((r) => [r.engine.id, r.place]), [[id, 1]]);
@@ -647,7 +686,7 @@ test("Unchanged independently chooses one eligible run across packages in the sa
   }
   assert.equal(details(b, b.byId.get("Stripped")).versions.length, 4);
   assert.equal(b.byId.get("Stock").archived, true);
-  assert.equal(boardView(b, { ...all, unchanged: true, older: true }).sections[0].rows[1].place, "–");
+  assert.equal(boardView(b, { ...all, official: true, older: true }).sections[0].rows[1].place, "–");
 });
 
 import { panel } from "./site/preview.mjs";

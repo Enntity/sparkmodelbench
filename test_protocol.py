@@ -936,6 +936,25 @@ class PrecisionPolicyTest(unittest.TestCase):
                 check({'tasks': tasks}, receipts=Path(directory))
 
 
+class OfficialWeightsTest(unittest.TestCase):
+    def test_official_weights_come_from_the_maker_and_run_unmodified(self):
+        sys.path.insert(0, str(Path(__file__).parent / "leaderboard"))
+        from capabilities import official_weights
+
+        def run(profile, model, target="reduced", native=True):
+            return dict(capabilities={"profile": profile}, appliance={"model": model},
+                        precision={"target": target}, badges={"native": native})
+
+        for want, *args in (
+                (True, "Qwen4-35B-A3B", "Qwen4-35B-A3B", "native"),
+                (True, "MiniCPM5-15B-A2.5B", "openbmb/MiniCPM5-15B-A2.5B-GGUF (Q4_K_M)"),
+                (False, "Qwen4-35B-A3B", "Qwen4-35B-A3B", "native", False),
+                (False, "Qwen3.8-27B", "nvidia/Qwen3.8-27B-NVFP4"),
+                (False, "Qwen3.8-27B", "Qwen-fans/Qwen3.8-27B-Q4"),
+                (False, "Nemotron Super VL", "local checkpoint", "native")):
+            self.assertIs(official_weights(run(*args)), want, args)
+
+
 class BuildIdentityTest(unittest.TestCase):
     def test_public_packages_and_standalone_engines(self):
         from leaderboard.build_access import metadata

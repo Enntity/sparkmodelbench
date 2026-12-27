@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=13";
+import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=15";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -56,21 +56,21 @@ export function readBoard(search, board) {
     model, tier,
     sort, reverse: get("dir") === (lowFirst(sort) ? "desc" : "asc"),
     q: get("q", "search") || named.q || get("hardware") || (Object.hasOwn(OLD_FILTERS, filter) ? OLD_FILTERS[filter] : ""),
-    unchanged: ["unchanged", "native", "lossless"].includes(filter),
+    official: OFFICIAL.includes(filter),
     older: Boolean(run?.archived || (model && named.q)) || ["1", "true", "all"].includes(get("history")), run: run?.id || null,
   };
 }
 
 const lowFirst = (sort) => sort === "engine" || COLUMNS.find((c) => c.key === sort).lower === true;
 
-export function writeBoard({ model, tier, sort, reverse, q, unchanged, older, run }) {
+export function writeBoard({ model, tier, sort, reverse, q, official, older, run }) {
   const params = new URLSearchParams({ view: "leaderboard" });
   if (tier) params.set("tier", "tp" + tier);
   if (model) params.set("model", model);
   if (sort !== "composite" || reverse) params.set("sort", sort);
   if (reverse) params.set("dir", lowFirst(sort) ? "desc" : "asc");
   if (q) params.set("q", q);
-  if (unchanged) params.set("weights", "unchanged");
+  if (official) params.set("weights", "official");
   if (older) params.set("history", "1");
   if (run) params.set("run", run);
   return "?" + params;
@@ -89,11 +89,11 @@ function sorted(engines, { sort, reverse }) {
 function toSection(group, engines, state) {
   const { model, tier, engines: everyone } = group;
   const ranked = categoryRuns(group, state).filter((e) => !e.archived), placeIn = (list, engine) => 1 + list.filter((e) => e.index > engine.index).length;
-  const contested = ranked.length > 1, unchanged = ranked.filter((e) => e.weights.unchanged);
+  const contested = ranked.length > 1, official = ranked.filter((e) => e.weights.official);
   const best = COLUMNS.map((c) => { const all = ranked.filter((e) => !unsound(e, c.field)).map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
   const leads = (e, i) => !e.archived && !unsound(e, COLUMNS[i].field) && has(best[i]) && COLUMNS[i].value(e) === best[i];
   const awards = (e) => (e.archived ? [] : [
-    unchanged.length < ranked.length && e.weights.unchanged && e.exact === Math.max(...unchanged.map((x) => x.exact)) && { label: "Best unchanged", about: "Highest score here with the checkpoint as published and full-precision KV" },
+    official.length < ranked.length && e.weights.official && e.exact === Math.max(...official.map((x) => x.exact)) && { label: "Best official", about: "Highest score here on the model maker’s own weights, unmodified" },
     e.tasksOf > 0 && e.tasks === e.tasksOf && { label: "Every task passed", about: `${e.tasks} of ${e.tasksOf} agent tasks`, part: "quality" },
     ...COLUMNS.map((c, i) => c.award && leads(e, i) && { label: c.award, about: `${c.about}. ${c.show(e)}, the best full result here`, part: c.part }),
   ].filter(Boolean));
@@ -115,19 +115,27 @@ function toSection(group, engines, state) {
 }
 
 export function boardView(board, state) {
-  const { model, tier, q, older } = state;
+  const { model, tier, q, older, official } = state;
   const category = board.groups.flatMap((g) => categoryRuns(g, state)), listed = category.filter((e) => older || !e.archived), words = q.toLowerCase().split(/\s+/);
   const found = listed.filter((e) => words.every((w) => (w === "capped" ? e.words.includes("mhz cap") : e.words.includes(w))));
   const within = (engines, m, t) => engines.filter((e) => (!m || e.model === m) && (!t || e.tier === t));
   const tab = (label, count, m, t, current) => ({ label, current, count, state: { ...state, model: m, tier: t, q: "", run: null } });
   const tiers = [...new Set(board.groups.map((g) => g.tier))].sort(), size = (m, t) => within(listed, m, t).length;
-  const busiest = (m) => tiers.reduce((most, t) => (size(m, t) > size(m, most) ? t : most));
-  const models = [...new Set(board.groups.map((g) => g.model))].sort((a, b) => size(b) - size(a) || a.localeCompare(b));
+  const at = (m, t) => board.groups.find((g) => g.model === m && g.tier === t), here = at(model, tier);
+  // The menu lists every tested model and hardware size, in one order, whatever the category holds.
+  const tested = (m, t) => within(board.groups.flatMap((g) => g.engines), m, t).length;
+  const busiest = (m) => tiers.reduce((most, t) => (tested(m, t) > tested(m, most) ? t : most));
+  const models = [...new Set(board.groups.map((g) => g.model))].sort((a, b) => tested(b) - tested(a) || a.localeCompare(b));
   return {
-    tiers: model ? tiers.filter((t) => t === tier || size(model, t)).map((t) => tab(sparks(t), size(model, t), model, t, t === tier)) : [],
-    models: models.filter((m) => m === model || size(m)).map((m) => tab(m, size(m), m, tier && size(m, tier) ? tier : busiest(m), m === model)),
+    tiers: model ? tiers.filter((t) => t === tier || at(model, t)).map((t) => tab(sparks(t), size(model, t), model, t, t === tier)) : [],
+    models: models.map((m) => tab(m, size(m), m, at(m, tier) ? tier : busiest(m), m === model)),
+    counts: here && { all: here.engines.length, official: here.official.filter((e) => !e.archived).length },
+    closest: official && here && !here.official.length ? toSection(here, here.published, { ...state, official: false, sort: "composite", reverse: false }).rows.map((r) => {
+      const ranked = here.engines.some((e) => e.id === r.engine.id);
+      return { ...r, ...(ranked ? {} : { place: "–", medal: "" }), state: { ...state, official: false, q: "", older: !ranked, run: r.engine.id } };
+    }) : [],
     older: { count: within(category.filter((e) => e.archived), model, tier).length, state: { ...state, older: !older, run: null } },
-    sections: models.flatMap((m) => tiers.map((t) => ({ group: board.groups.find((g) => g.model === m && g.tier === t), engines: within(within(found, model, tier), m, t) })))
+    sections: models.flatMap((m) => tiers.map((t) => ({ group: at(m, t), engines: within(within(found, model, tier), m, t) })))
       .filter(({ engines }) => engines.length).map(({ group, engines }) => toSection(group, engines, state)),
   };
 }
