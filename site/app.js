@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=11";
-import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard } from "./board.mjs?v=11";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=12";
+import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard } from "./board.mjs?v=12";
 import { panel, report } from "./preview.mjs?v=2";
-import { drawWall } from "./wall.mjs?v=7";
+import { drawWall } from "./wall.mjs?v=8";
 
 const ROW_LIMIT = 8, FEED = 15, MODEL_TABS = 6, TICKS = 72;
 const $ = (id) => document.getElementById(id);
@@ -250,7 +250,7 @@ function drawFeed(entries) {
   return days.map((day) => `<h2>${dayName(day)}</h2><ul class="feed">${some.filter((e) => e.engine.date === day).map((row) => `
     <li><a class="entry ${row.medal}" href="${esc(writeBoard(row.state))}"><span class="place">${medalOr(row.medal, row.place)}</span>
       <strong>${esc(row.engine.name)}</strong>
-      <span class="where">${esc(row.model)}<small>${units(row.tier)} · ${row.of > 1 ? `#${row.place} of ${row.of}` : "only entry"} · ${row.update ? "updated" : "new"}</small></span>
+      <span class="where">${esc(row.model)}<small>${units(row.tier)} · ${row.engine.archived ? "not ranked" : row.of > 1 ? `#${row.place} of ${row.of}` : "only entry"} · ${row.update ? "updated" : "new"}</small></span>
       ${chips(row)}
       <span class="index"><b>${COLUMNS[0].show(row.engine)}</b>${partsBar(row.parts)}</span></a></li>`).join("")}</ul>`).join("")
     + (entries.length > shown ? '<button type="button" class="secondary" data-more>Show older results</button>' : "");
@@ -276,7 +276,7 @@ function drawDetails(e, cells) {
 }
 
 function drawBoard() {
-  const { tiers, models, older, sections: [section] } = boardView(board, state), { model, tier, unchanged, full, q } = state;
+  const { tiers, models, older, full: featured, sections: [section] } = boardView(board, state), { model, tier, unchanged, full, q } = state;
   const tab = (t, count = "") => `<a data-key="${esc(t.label)}" href="${esc(writeBoard(t.state))}"${t.current ? ' aria-current="true"' : ""}>${esc(t.label)}${count}</a>`;
   const toggle = (label, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label}</button>`;
   const option = (label, to, current) => `<option value="${esc(writeBoard(to))}"${current ? " selected" : ""}>${esc(label)}</option>`;
@@ -285,14 +285,18 @@ function drawBoard() {
     + (rest.length ? `<details><summary${other ? ' aria-current="true"' : ""}>${esc(other?.label || "More")}</summary><div>${rest.map((t) => tab(t)).join("")}</div></details>` : "");
   $("modelSelect").innerHTML = [{ ...home, label: model ? "Latest results" : "Choose a model" }, ...models].map((m) => option(m.label, m.state, m.current)).join("");
   $("tiers").innerHTML = tiers.map((t) => tab(t, ` <small>${t.count}</small>`)).join("");
-  const only = (unchanged, full) => ({ ...state, unchanged, full, run: null, older: false });
-  $("category").innerHTML = toggle("All engines", !unchanged && !full, only(false, false)) + toggle("Full features", full, only(false, true)) + toggle("Unchanged", unchanged, only(true, false));
+  const only = (unchanged) => ({ ...state, unchanged, run: null, older: false });
+  $("category").innerHTML = toggle("All engines", !unchanged, only(false)) + toggle("Unchanged", unchanged, only(true));
+  $("features").innerHTML = `${icon("check")}Full features <small>${featured.count}</small>`;
+  $("features").ariaPressed = Boolean(full);
+  $("features").dataset.go = writeBoard(featured.state);
+  $("features").hidden = !full && !featured.count;
   $("sortSelect").innerHTML = COLUMNS.map((c) => option(`Sort by ${c.label}`, { ...state, sort: c.key, reverse: false }, c.key === state.sort)).join("");
   for (const id of ["tiers", "category", "race", "sortSelect"]) $(id).hidden = !model;
   if (document.activeElement !== $("search")) $("search").value = q;
 
-  const category = unchanged ? "checkpoint as published, full-precision KV" : full ? "every feature of the original model verified" : "";
-  const nothing = `<p>${(unchanged || full) && !q ? "No builds verified in this category yet." : "Nothing matches."} <a href="${esc(writeBoard({ ...state, q: "", unchanged: false, full: false, run: null }))}">Show all engines</a></p>`;
+  const category = [unchanged && "checkpoint as published, full-precision KV", full && "every feature of the original model verified"].filter(Boolean).join(" · ");
+  const nothing = `<p>${(unchanged || full) && !q ? "No verified builds yet." : "Nothing matches."} <a href="${esc(writeBoard({ ...state, q: "", unchanged: false, full: false, run: null }))}">Show all engines</a></p>`;
   $("title").textContent = model || "Latest results";
   document.title = `${model || "Latest results"} · SparkModelBench`;
   if (model) {
