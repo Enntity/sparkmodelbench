@@ -517,7 +517,7 @@ test("the Unchanged category ranks only unchanged engines, each table from first
   const { sections, models, older } = table("?view=leaderboard&weights=unchanged"), eligible = data.runs.filter((r) => r.badges.unchanged);
   const packages = new Map();
   for (const r of eligible) {
-    const key = JSON.stringify([r.package, r.model_family, r.tp_tier]), old = packages.get(key);
+    const key = JSON.stringify([r.engine_family, r.ranking_mode, r.model_family, r.tp_tier]), old = packages.get(key);
     if (!old || r.composite.total_exact > old.composite.total_exact ||
       (r.composite.total_exact === old.composite.total_exact && r.date + r.id > old.date + old.id)) packages.set(key, r);
   }
@@ -624,9 +624,9 @@ test("Unchanged is independent of feature support and keeps limitations visible"
   assert.match(b.byId.get(plain.id).weights.label, /unchanged/);
 });
 
-test("each category independently chooses one eligible run per package", () => {
-  const alt = { package: "org/engine", is_current_best: false };
-  const b = small(scored("Stripped", 95, 120, { package: alt.package }),
+test("each category independently chooses one eligible run across packages in the same family", () => {
+  const alt = { engine_family: "same", package: "org/engine", is_current_best: false };
+  const b = small(scored("Stripped", 95, 120, { engine_family: "same", package: "org/engine@turbo" }),
     scored("Full", 91, 110, { ...alt, capabilities: { status: "complete" } }),
     scored("Stock", 84, 100, { ...alt, ...exact, capabilities: { status: "limited" } }),
     scored("Older", 70, 90, { ...alt, ...exact }));
@@ -639,6 +639,7 @@ test("each category independently chooses one eligible run per package", () => {
     assert.deepEqual(readLink(writeLink(pick), b), pick);
     assert.deepEqual(readBoard(writeBoard(state), b), state);
   }
+  assert.equal(details(b, b.byId.get("Stripped")).versions.length, 4);
   assert.equal(b.byId.get("Stock").archived, true);
   assert.equal(boardView(b, { ...all, unchanged: true, older: true }).sections[0].rows[1].place, "–");
 });

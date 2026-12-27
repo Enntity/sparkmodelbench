@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=10";
+import { category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=11";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -58,7 +58,7 @@ export function readBoard(search, board) {
     q: get("q", "search") || named.q || get("hardware") || (Object.hasOwn(OLD_FILTERS, filter) ? OLD_FILTERS[filter] : ""),
     ...(get("features") === "full" && !filter ? { full: true } : {}),
     unchanged: ["unchanged", "native", "lossless"].includes(filter),
-    older: Boolean(run?.archived) || ["1", "true", "all"].includes(get("history")), run: run?.id || null,
+    older: Boolean(run?.archived || (model && named.q)) || ["1", "true", "all"].includes(get("history")), run: run?.id || null,
   };
 }
 
@@ -142,7 +142,7 @@ export function latest(board, state) {
   return entries.sort((a, b) => b.engine.date.localeCompare(a.engine.date) || a.place - b.place || b.of - a.of);
 }
 
-const versionsOf = (board, e) => [...board.byId.values()].filter((x) => x.package === e.package && x.model === e.model && x.tier === e.tier);
+const versionsOf = (board, e) => [...board.byId.values()].filter((x) => x.familyKey === e.familyKey && x.model === e.model && x.tier === e.tier);
 const partsOf = (e) => PARTS.map(([key, label, max]) => ({ key, label, max, points: one(e.pillars[key]), share: e.pillars[key] / max }));
 
 // What opens under a row.

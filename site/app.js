@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=10";
-import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard } from "./board.mjs?v=10";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=11";
+import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard } from "./board.mjs?v=11";
 import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=7";
 
@@ -234,7 +234,7 @@ function drawTable({ rows }) {
   };
   const body = rows.map((row) => {
     const { engine: e, place, overall, medal, note, parts, cells } = row, open = e.id === state.run;
-    const about = [note, e.weights.unchanged ? "" : e.weights.label, e.clock, overall, e.base && `based on ${e.base}`, e.support.complete || e.support.limited ? "" : e.support.summary].filter(Boolean).join(" · ");
+    const about = [note, e.alternatives && !e.archived ? plural(e.alternatives, "other run") : "", e.weights.unchanged ? "" : e.weights.label, e.clock, overall, e.base && `based on ${e.base}`, e.support.complete || e.support.limited ? "" : e.support.summary].filter(Boolean).join(" · ");
     return `<tr class="row ${medal}${open ? " opened" : ""}"><td class="place">${medalOr(medal, place)}</td>
       <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name).replaceAll("/", "/<wbr>")}</strong><small>${esc(about)}</small>${chips(row)}</button></th>
       ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${c.star ? ` title="${esc(c.star)}"` : ""}${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
@@ -271,7 +271,7 @@ function drawDetails(e, cells) {
         <p>Only features required by this model are listed. Unverified means we lack evidence.</p>
       </details>
       <details><summary>Notes from the run</summary>${d.notes.map((n) => `<p>${esc(n)}</p>`).join("")}</details>
-      ${d.versions.length ? `<h3>Versions tested</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, unchanged: false, full: false, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked overall" : ""}</span></li>`).join("")}</ul>` : ""}
+      ${d.versions.length ? `<h3>Configurations and versions</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, q: "", unchanged: false, full: false, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked overall" : ""}</span></li>`).join("")}</ul>` : ""}
     </div></div></td></tr>`;
 }
 
@@ -299,7 +299,7 @@ function drawBoard() {
     $("found").innerHTML = [units(tier), plural(section?.rows.length || 0, "engine"), category].filter(Boolean).join(" · ");
     $("race").href = writeLink({ model, tier, use: "everything", unchanged, full });
     $("tables").innerHTML = (section ? drawTable(section) : nothing)
-      + (older.count ? `<button type="button" class="secondary" data-key="older" data-go="${esc(writeBoard(older.state))}">${state.older ? "Hide" : "Show"} ${plural(older.count, "older version")}</button>` : "");
+      + (older.count ? `<button type="button" class="secondary" data-key="older" data-go="${esc(writeBoard(older.state))}">${state.older ? "Hide" : "Show"} ${plural(older.count, "other run")}</button>` : "");
   } else {
     const entries = latest(board, state), narrowed = q || tier || category;
     $("found").innerHTML = [plural(entries.length, "engine"), narrowed ? tier && units(tier) : plural(models.length, "model"), category, "newest test first"].filter(Boolean).join(" · ") + (narrowed ? ` <a href="${esc(writeBoard(home.state))}">Show everything</a>` : "");
@@ -469,7 +469,7 @@ $("theme").addEventListener("click", () => {
 });
 
 try {
-  const response = await fetch("data/leaderboard.json?v=11", { cache: "no-cache" });
+  const response = await fetch("data/leaderboard.json?v=12", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const data = await response.json();
   board = loadBoard(data);

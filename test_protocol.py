@@ -554,6 +554,28 @@ class ProtocolTest(unittest.TestCase):
                 self.assertLessEqual(prev["id"], curr["id"])
 
 
+class FamilyRankingTest(unittest.TestCase):
+    def test_reviewed_modes_and_new_aliases(self):
+        from leaderboard import build as lb
+        registry = {"packages": {"p": "e", "q": "e", "r": "e"}, "precision_modes": []}
+        def row(package, score, unchanged):
+            return dict(id=package, package=package, composite={"total_exact": score},
+                        date="2026-12-27", badges={"unchanged": unchanged},
+                        model_family="m", tp_tier="t", is_current_best=True,
+                        engine_family=package, ranking_mode=package)
+        runs = [row("p", 91, False), row("q", 90, False), row("r", 89, True)]
+        lb.rank_families(runs, registry, True)
+        self.assertEqual([r["is_current_best"] for r in runs], [True, False, False])
+        self.assertTrue(all(r["scoring_reference"] for r in runs))
+        self.assertEqual(runs[2]["superseded_by"], "p")
+        registry["precision_modes"].append("e")
+        runs = [row("p", 91, False), row("q", 90, False), row("r", 89, True)]
+        lb.rank_families(runs, registry, True)
+        self.assertEqual([r["is_current_best"] for r in runs], [True, False, True])
+        with self.assertRaisesRegex(ValueError, "Missing maintainer family"):
+            lb.rank_families([row("alias", 99, True)], registry, True)
+
+
 class PrecisionPolicyTest(unittest.TestCase):
     def test_precision_contradictions_need_evidence(self):
         from leaderboard import policy

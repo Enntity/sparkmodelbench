@@ -127,6 +127,8 @@ function toEngine(run) {
     setup: [run.precision_short, device === "DGX Spark" ? "" : device, clock, run.engine_vendor === "Enntity" ? "Made by Enntity" : ""].filter(Boolean).join(" · "),
     support: support(run), base: run.base_engine || "", unavailable, source, receipts, card: https(run.card_url),
     reference: access === "reference" ? https(run.source_url) : null,
+    familyKey: JSON.stringify([run.engine_family || run.package || run.id, run.ranking_mode || "default"]),
+    alternatives: run.history_count || 0,
     date: run.date, package: run.package, detail: run.precision_detail, context: run.context_limit, notes: run.notes, pillars: run.composite.pillars,
     index: run.composite.total, exact: run.composite.total_exact,
     // Task speed is left out: this ranks being right, not being quick.
@@ -150,12 +152,12 @@ function nameEngines(engines) {
   for (const e of engines) e.name = options.map((f) => f(e)).find((name, i) => engines.filter((x) => options[i](x) === name).length === 1);
 }
 
-// Select within the eligible runs before deduplicating packages. Never mutate overall ranks.
+// Select within the eligible runs before selecting family representatives. Never mutate overall ranks.
 function categoryRuns(runs) {
   const seen = new Set();
-  const rows = [...runs].sort((a, b) => b.exact - a.exact || b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
+  const rows = [...runs].sort((a, b) => b.exact - a.exact || b.date.localeCompare(a.date) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
     .map((e) => {
-      const key = e.package || e.id, archived = seen.has(key);
+      const key = e.familyKey, archived = seen.has(key);
       seen.add(key);
       return { ...e, archived, name: archived ? `${e.full} (archived)` : e.full };
     });
