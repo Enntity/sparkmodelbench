@@ -850,6 +850,7 @@ def build(check_only=False, require_families=False):
     for run in runs:
         badges = run["badges"] = policy.run_badges(run, run.pop("_prefill_gaps"))
         badges["unchanged"] = badges["native"]
+        badges["official"] = capabilities.official_weights(run)
 
     registry = json.loads((ROOT / "leaderboard/engine_families.json").read_text())
     try:
