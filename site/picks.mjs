@@ -133,6 +133,9 @@ function toEngine(run) {
     familyKey: JSON.stringify([run.engine_family || run.package || run.id, run.ranking_mode || "default"]),
     alternatives: run.history_count || 0,
     date: run.date, package: run.package, detail: run.precision_detail, context: run.context_limit, notes: run.notes, pillars: run.composite.pillars,
+    rawIndex: run.composite.raw_total ?? run.composite.total,
+    penalties: run.composite.penalties || { vision: 0, context: 0, hardware: 0, clock: 0, total: 0, reasons: [] },
+    hardwareMismatch: Boolean(run.hardware_mismatch || run.composite.penalties?.reasons?.includes("hardware_mismatch")),
     index: run.composite.total, exact: run.composite.total_exact,
     // Task speed is left out: this ranks being right, not being quick.
     correct: s.task_checks + s.decode_gates + s.needles + s.fidelity_short + s.fidelity_32k,
@@ -322,6 +325,15 @@ function weightsFor(state, everyone, top, official, exact) {
 
 export function cautionsFor(e) {
   const { lossy, incomplete } = e.badges, out = [];
+  if (e.hardwareMismatch) out.push("Hardware mismatch: declared hardware does not match this Spark tier (−25.0 pts, ineligible for Spark medals and awards).");
+  if ((e.penalties?.total || 0) > 0) {
+    const p = e.penalties, reasons = p.reasons || [], items = [];
+    if (p.vision > 0) items.push(`vision ${reasons.includes("vision_disabled") ? "disabled" : reasons.includes("vision_unsupported") ? "unsupported" : "unverified"} (−${one(p.vision)})`);
+    if (p.context > 0) items.push(`context ${reasons.includes("context_limited") ? "limited" : "unverified"} (−${one(p.context)})`);
+    if (p.hardware > 0) items.push(`${e.hardwareMismatch ? "hardware mismatch" : "hardware telemetry unverified"} (−${one(p.hardware)})`);
+    if (p.clock > 0) items.push(`GPU clock ${reasons.includes("clock_uncapped") ? "uncapped or above 2,250 MHz" : "policy undisclosed"} (−${one(p.clock)})`);
+    out.push(`Score deductions (−${one(p.total)} pts): ${items.join("; ")}.`);
+  }
   if (e.unavailable) out.push(e.unavailable + ". The tested build is unavailable for download. Its measurements and receipts remain on the board.");
   if (lossy) out.push(`Predictions drift: it finds a fixed text harder to predict than the reference, by ${signed(e.nll)} NLL.`);
   if (incomplete) {
@@ -332,7 +344,7 @@ export function cautionsFor(e) {
   return out;
 }
 
-export const warningsFor = (e) => [e.badges.lossy && "Predictions drift", e.badges.incomplete && "Incomplete", has(e.temperature) && `Temp ${one(e.temperature)}`].filter(Boolean);
+export const warningsFor = (e) => [e.hardwareMismatch && "Hardware mismatch", e.badges.lossy && "Predictions drift", e.badges.incomplete && "Incomplete", has(e.temperature) && `Temp ${one(e.temperature)}`].filter(Boolean);
 export const badgeWords = (e) => warningsFor(e).join(", ");
 
 export function view(board, state) {

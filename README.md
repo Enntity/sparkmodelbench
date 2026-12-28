@@ -6,7 +6,7 @@
 
 # SparkModelBench
 
-**Ranked Protocol 5 is required for every new measurement.** SparkIndex 2.3 weights are unchanged. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
+**Ranked Protocol 5 is required for every new measurement.** SparkIndex 2.4 keeps the six base pillar weights and adds objective integrity deductions for required vision completeness, full native context establishment, hardware verification, and GPU clock policy. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
 
 **[View the Public Leaderboard →](https://enntity.github.io/sparkmodelbench/)** · [What do the labels mean?](#serving-precision) · [How is quality scored?](#reading-quality-and-prompt-nll)
 
@@ -41,7 +41,7 @@ We pin `Enntity/rigmark-quality` until these changes land upstream:
 - The Go tasks report `gofmt` but do not fail on it. The prompts never ask for formatting, and the starter files are not formatted either.
 - A server that answers to `glm-5.3-flash` by that name is accepted. The grader previously required an NVIDIA checkpoint name and failed all 12 tasks.
 
-**Protocol 5** varies all 15 interactive decode requests. Five different Go tasks, five engineering decisions and five JSON schemas and number ranges replace repeated tasks. A fresh random trial controls order and parameters. Supply the same fresh `--trial` for matched runs. The sampling seed, temperature, effort defaults, output cap, medians, completion gates and SparkIndex 2.3 weights stay the same. Code and prose gates check visible completion. Structured answers must contain exactly 50 objects with the requested integer keys, sequence and squares. The runner records the trial in `result.json` and requests, outputs, timing and duplicate flags in `rigmark.json`. Compare across protocol generations with care, especially when an engine reuses earlier output. [Admission and optimization rules](SUBMISSIONS.md#protocol-5-cutoff).
+**Protocol 5** varies all 15 interactive decode requests. Five different Go tasks, five engineering decisions and five JSON schemas and number ranges replace repeated tasks. A fresh random trial controls order and parameters. Supply the same fresh `--trial` for matched runs. The sampling seed, temperature, effort defaults, output cap, medians, completion gates and six base SparkIndex pillar weights stay the same. Code and prose gates check visible completion. Structured answers must contain exactly 50 objects with the requested integer keys, sequence and squares. The runner records the trial in `result.json` and requests, outputs, timing and duplicate flags in `rigmark.json`. Compare across protocol generations with care, especially when an engine reuses earlier output. [Admission and optimization rules](SUBMISSIONS.md#protocol-5-cutoff).
 
 **Protocol 4** added the last three changes. They affect grading only: prompts, tools and limits are the same as in protocol 3.
 
@@ -68,7 +68,7 @@ Open `CARD.md` for the combined report. The original RigMark card, JSON and per-
 
 ## Public leaderboard
 
-Enntity's DGX Spark house protocol uses a **2,200 MHz GPU ceiling**. New house runs use this cap by default. The leaderboard shows the reported GPU clock policy beside the hardware. [NemoChonk Nano recipes on one DGX Spark](docs/nemochonk-nano-dgx-spark-20261218.md) compares house runs (including SparkChonk 0.3.0 Spark & Strict Native) with earlier uncapped measurements. Public SparkIndex uses measured performance without a clock-rate multiplier.
+Enntity's DGX Spark house protocol uses a **2,200 MHz GPU ceiling** (scored with a 50 MHz telemetry tolerance, so ceilings `<= 2,250 MHz` incur zero deduction). New house runs use this cap by default. The leaderboard shows the reported GPU clock policy beside the hardware. [NemoChonk Nano recipes on one DGX Spark](docs/nemochonk-nano-dgx-spark-20261218.md) compares house runs (including SparkChonk 0.3.0 Spark & Strict Native) with earlier uncapped measurements. SparkIndex 2.4 keeps raw pillar scores separate (`raw_total`) and applies transparent integrity deductions for uncapped/undisclosed clocks, unverified/mismatched hardware, missing required vision, and limited or unverified native context.
 
 The [interactive leaderboard](https://enntity.github.io/sparkmodelbench/) compares serving builds. **[Read the submission rules and reviewer checklist](SUBMISSIONS.md)** before submitting. Packages built on other engines are welcome. Name the upstream engine and link the exact public build or reproducible recipe you tested. New private and unreleased builds are ineligible. Existing unavailable builds retain their measurements and receipts without a download action.
 
@@ -96,7 +96,7 @@ The page replays two races from the receipts, one after the other. In the first,
 
 ## Serving precision
 
-Choose **All engines** for the full board or **Official weights** (`?weights=official`) for the model maker’s own release, unmodified, with full-precision KV. Older `?weights=unchanged` links open Official weights. The **Full features** badge marks verified capability coverage. The two are independent. Open a row for feature details. **Features unverified** means evidence is missing. **Vision disabled** and **Context limited** describe the actual configuration. They do not change SparkIndex. See the [evidence rules](SUBMISSIONS.md#feature-support).
+Choose **All engines** for the full board or **Official weights** (`?weights=official`) for the model maker’s own release, unmodified, with full-precision KV. Older `?weights=unchanged` links open Official weights. The **Full features** badge marks verified capability coverage. The two are independent. Open a row for feature details and any SparkIndex 2.4 score deductions. **Features unverified** means evidence is missing. **Vision disabled** and **Context limited** describe the actual configuration and carry profile-driven deductions where the reference model requires them. See the [evidence rules](SUBMISSIONS.md#feature-support).
 
 | Label | What it tells you |
 |---|---|
@@ -125,7 +125,7 @@ The harness requests temperature 0 for decode and two-hop retrieval. If the serv
 
 For a capped run, set `"gpu_clock_capped": true` and `"gpu_clock_limit_mhz": 2200` in the appliance metadata, replacing 2200 with the configured ceiling in MHz. Report the configured limit even if the sampled clock peaked lower. A positive integer limit alone also identifies a capped run. For stock boost without a user cap, set `"gpu_clock_capped": false` and omit the limit. Omit both fields when the policy is unknown.
 
-You can supply these fields in `entry.json` for an existing receipt. They must agree with any values in the original appliance. Keep engine names and hardware groups free of clock settings. The page shows the policy beside the engine's precision. In the leaderboard, search for `capped`, `uncapped` or a frequency such as `2200`. Clock metadata has no effect on scores, ranking or package history.
+You can supply these fields in `entry.json` for an existing receipt. They must agree with any values in the original appliance. Keep engine names and hardware groups free of clock settings. The page shows the policy beside the engine's precision. In the leaderboard, search for `capped`, `uncapped` or a frequency such as `2200`. Under SparkIndex 2.4, raw pillar scores (`raw_total`) are unaffected, while final SparkIndex deducts `5.0` points for uncapped or `> 2,250 MHz` clocks and `2.5` points for undisclosed clock policy. On local endpoints, `run.py` automatically captures start-of-run and end-of-run `hardware_telemetry` (`nvidia-smi` GPU identity, compute capability, SM clocks, power limit, driver, host architecture, and `/proc/meminfo` total memory) and binds it into `result.json` and `SHA256SUMS`.
 
 ### Submitting and reviewing precision
 
@@ -149,7 +149,14 @@ Schema 8 exposes `badges.native`, `badges.lossy` (yellow, red or null) and `badg
 
 ## Reading quality and prompt NLL
 
-**SparkIndex 2.3** assigns 16 points to correct work and 4 to timely completion. The 5 decode gate points and all other scoring components stay unchanged. The same formula applies to current and historical runs.
+**SparkIndex 2.4** preserves the six base pillars (100 raw points, published as `raw_total` and `raw_total_exact`) and adds transparent, profile-driven integrity deductions (`composite.penalties`) to keep apples-to-apples comparisons fair across capability coverage, native context establishment, hardware verification, and GPU clock policy. The final score is `max(0.0, raw_total_exact - penalties.total)` (rounded to 1 decimal for `total` and 4 decimals for `total_exact`). The same formula applies to current and historical runs.
+
+| Integrity pillar | Rule | Deduction |
+|---|---|---:|
+| **Vision completeness** | Applies only when `"vision"` is in the model’s reference profile. `verified` = `0.0`; `unverified` or `reported` (without a reviewed probe receipt) = `-4.0`; `disabled` or `unsupported` = `-8.0`. Text-only models incur `0.0`. | `0.0` to `-8.0` |
+| **Full native context** | Applies only when `profile.context > 0`. Full native `context_limit >= profile.context` with `context == "verified"` = `0.0`; declared `>= profile.context` without a verified full-context probe receipt = `-4.0`; missing/zero or `< profile.context` (or `limited`/`disabled`/`unsupported`) scales as `min(8.0, 2.0 + 2.0 * log2(native / limit))` (e.g., 512K/1M = `-4.0`, 270K/1M = `-5.9`, 128K/1M = `-8.0`). | `0.0` to `-8.0` |
+| **Hardware & telemetry** | Verified local GB10 `hardware_telemetry` matching `tp_tier` = `0.0`. Missing/unverified local GB10 telemetry = `-3.0`. Declared non-GB10 hardware or mismatched GPU count vs `tp_tier` = `-25.0`, marked `hardware_mismatch: true`, barred from Spark medals/awards, and excluded from speed anchors. Local telemetry contradicting `entry.json` (non-GB10 GPU or wrong GPU count) fails validation. Legitimate GB10 OEMs (DGX Spark, HP ZGX Nano, ASUS Ascent GX10, Acer Veriton GN100) with matching GPU count incur `0.0` mismatch penalty. | `0.0`, `-3.0`, or `-25.0` |
+| **GPU clock policy** | Reference DGX Spark cap `<= 2,250 MHz` (2,200 MHz house cap + 50 MHz telemetry tolerance) = `0.0`. Undisclosed clock policy (without telemetry proving capped `<= 2,250 MHz`) = `-2.5`. Uncapped (`gpu_clock_capped: false`), cap `> 2,250 MHz`, or observed SM clock `> 2,250 MHz` = `-5.0`. | `0.0`, `-2.5`, or `-5.0` |
 
 **Task timing.** Each of the 12 RigMark Quality tasks awards `16/12` points for passing its work checks, even if the conversation times out. A passing task that finishes with a valid positive wall time also earns `(4/12) × min(1, median seconds / run seconds)`. Wall time includes grading. Failures, unfinished conversations and missing timings earn zero speed points. Missing tasks earn no points. A fast failure cannot improve the score.
 

@@ -266,9 +266,12 @@ const drawClosest = (rows, tier) => `<p class="alert">${icon("alert")}No engine 
 
 function drawDetails(e, cells) {
   const d = details(board, e), out = (href, label) => (href ? `<a href="${esc(href)}" target="_blank" rel="noopener">${label}</a>` : "");
+  const deductions = d.penalties.items.length
+    ? d.penalties.items.map((p) => `<div style="--share: ${Math.min(100, p.value * 4)}%; --part: var(--warn)"><dt>${esc(p.label)} <small>deduction</small></dt><dd>${esc(p.points)}</dd></div>`).join("")
+    : "";
   return `<tr class="details"><td colspan="${COLUMNS.length + 2}"><div>
     <dl class="figures">${COLUMNS.map((c, i) => `<div><dt>${c.label} <small>${c.unit}</small></dt><dd${cells[i].best ? ' class="best"' : ""}>${cells[i].text}</dd></div>`).join("")}</dl>
-    <dl class="points">${d.points.map((p) => `<div style="--share: ${p.share * 100}%; --part: var(--${p.key})"><dt>${p.label} <small>of ${p.max}</small></dt><dd>${p.points}</dd></div>`).join("")}</dl>
+    <dl class="points">${d.points.map((p) => `<div style="--share: ${p.share * 100}%; --part: var(--${p.key})"><dt>${p.label} <small>of ${p.max}</small></dt><dd>${p.points}</dd></div>`).join("")}${deductions}</dl>
     <div>
       ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>

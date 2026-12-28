@@ -594,11 +594,12 @@ test("the feed narrows by search, Sparks and category, and ignores table order",
 test("every row and its details read cleanly", () => {
   for (const { rows } of table("?history=1").sections) for (const { engine, place, cells, note, awards, warnings, parts } of rows) {
     const d = details(board, engine);
-    const text = JSON.stringify([place, cells.map((c) => c.text), note, awards, warnings, parts, d.points, d.setup, d.cautions, d.versions.map((v) => [v.date, v.name, v.score])]);
+    const text = JSON.stringify([place, cells.map((c) => c.text), note, awards, warnings, parts, d.points, d.penalties, d.setup, d.cautions, d.versions.map((v) => [v.date, v.name, v.score])]);
     assert.doesNotMatch(text, /undefined|NaN|null|\[object|[−+]0\.000/, engine.id);
     assert.ok(cells.every((c) => c.share === undefined || (c.share >= 0 && c.share <= 1)));
     assert.equal(d.points.reduce((n, p) => n + p.max, 0), 100);
-    assert.ok(Math.abs(d.points.reduce((n, p) => n + Number(p.points), 0) - engine.index) < 0.4, engine.id);
+    const rawSum = d.points.reduce((n, p) => n + Number(p.points), 0);
+    assert.ok(Math.abs(Math.max(0, rawSum - d.penalties.totalValue) - engine.index) < 0.4, engine.id);
     if (d.versions.length) assert.ok(d.versions.some((v) => v.id === engine.id));
   }
 });
@@ -703,4 +704,64 @@ test("Protocol 5 reports cannot change winners or inject server markup", () => {
   assert.match(html, /&lt;iframe&gt;/);
   assert.doesNotMatch(html, /<script>|<iframe>/);
   assert.deepEqual(loadBoard({...data, previews:reports}), loadBoard({...data, previews:[]}));
+});
+
+test("score deductions appear in details and cautions and reconcile with SparkIndex", () => {
+  const penalized = run("Penalized", {
+    composite: {
+      total: 63.5, total_exact: 63.5, raw_total: 80, raw_total_exact: 80,
+      penalties: {
+        vision: 8.0, context: 4.0, hardware: 3.0, clock: 1.5, total: 16.5,
+        reasons: ["vision_disabled", "context_limited", "hardware_unverified", "clock_undisclosed"],
+      },
+      pillars: { quality: 20, fidelity: 20, c4: 15, prefill: 10, decode: 9, concurrency: 6 },
+      subscores: { task_checks: 16, task_speed: 0, decode_gates: 5, needles: 12, fidelity_short: 4, fidelity_32k: 4 },
+    },
+  });
+  const clean = run("Clean", {
+    composite: {
+      total: 80, total_exact: 80, raw_total: 80, raw_total_exact: 80,
+      penalties: { vision: 0, context: 0, hardware: 0, clock: 0, total: 0, reasons: [] },
+      pillars: { quality: 20, fidelity: 20, c4: 15, prefill: 10, decode: 9, concurrency: 6 },
+      subscores: { task_checks: 16, task_speed: 0, decode_gates: 5, needles: 12, fidelity_short: 4, fidelity_32k: 4 },
+    },
+  });
+  const b = small(clean, penalized);
+  const dp = details(b, b.byId.get("Penalized"));
+  assert.equal(dp.penalties.total, "16.5");
+  assert.equal(dp.penalties.items.length, 4);
+  const rawSum = dp.points.reduce((n, p) => n + Number(p.points), 0);
+  assert.equal(rawSum - dp.penalties.totalValue, 63.5);
+  const cautionText = dp.cautions.join(" ");
+  assert.match(cautionText, /Score deductions \(−16\.5 pts\)/);
+  assert.match(cautionText, /vision disabled \(−8\.0\)/);
+  assert.match(cautionText, /context limited \(−4\.0\)/);
+  assert.match(cautionText, /hardware telemetry unverified \(−3\.0\)/);
+  const dc = details(b, b.byId.get("Clean"));
+  assert.equal(dc.penalties.items.length, 0);
+  assert.doesNotMatch(dc.cautions.join(" "), /Score deductions/);
+});
+
+test("hardware mismatch entries are barred from Spark medals and awards", () => {
+  const mismatch = scored("OffTier", 92, 500, {
+    hardware_group: "1× RTX PRO 6000",
+    hardware_mismatch: true,
+    composite: {
+      total: 92, total_exact: 92, raw_total: 100, raw_total_exact: 100,
+      penalties: { vision: 0, context: 0, hardware: 25, clock: 0, total: 25, reasons: ["hardware_mismatch"] },
+      pillars: { quality: 25, fidelity: 20, c4: 20, prefill: 15, decode: 12, concurrency: 8 },
+      subscores: { task_checks: 16, task_speed: 4, decode_gates: 5, needles: 12, fidelity_short: 4, fidelity_32k: 4 },
+    },
+  });
+  const a = scored("SparkA", 85, 120, exact);
+  const b = scored("SparkB", 80, 90);
+  const rows = boardView(small(mismatch, a, b), all).sections[0].rows;
+  const byName = Object.fromEntries(rows.map((r) => [r.engine.name, r]));
+  assert.equal(byName.OffTier.medal, "");
+  assert.deepEqual(byName.OffTier.awards, []);
+  assert.ok(byName.OffTier.warnings.includes("Hardware mismatch"));
+  assert.equal(byName.SparkA.medal, "gold");
+  assert.ok(byName.SparkA.awards.some((x) => x.label === "Fastest code"));
+  assert.equal(byName.SparkB.medal, "silver");
+  assert.match(details(small(mismatch, a, b), byName.OffTier.engine).cautions.join(" "), /Hardware mismatch/);
 });

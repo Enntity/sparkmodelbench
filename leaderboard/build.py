@@ -98,6 +98,8 @@ def _nll_bucket_score(mean_nll, ref_nll, non_finite=0, scored_tokens=0, max_pts=
 
 def compute_family_anchors(family_runs):
     """Compute per-model_family serving performance anchors for fair relative scoring."""
+    eligible = [r for r in family_runs if not r.get("hardware_mismatch")]
+    cohort = eligible if eligible else family_runs
     dec_gms = []
     c4_walls = []
     c4_samples = []
@@ -105,7 +107,7 @@ def compute_family_anchors(family_runs):
     max_prefill_depths = 0
     conc_vals = []
 
-    for r in family_runs:
+    for r in cohort:
         m = r["metrics"]
         dec_gm = _geomean([m["decode"].get(k, {}).get("tokens_s") for k in ("code", "prose", "structured")])
         if dec_gm:
@@ -159,7 +161,7 @@ def task_references(runs):
     """One current measurement per package, split by model, tier and task."""
     samples = {}
     for run in runs:
-        if not run.get("scoring_reference", run["is_current_best"]):
+        if not run.get("scoring_reference", run["is_current_best"]) or run.get("hardware_mismatch"):
             continue
         group = (run["model_family"], run["tp_tier"])
         for task in run["metrics"]["quality"]["tasks"]:
@@ -177,8 +179,8 @@ def task_speed_fraction(task, reference):
     return min(1.0, reference / task["wall_s"]) if reference is not None else 1.0
 
 
-def compute_composite(metrics, fidelity_anchor=None, family_anchor=None, task_refs=None):
-    """Compute transparent 0-100 SparkIndex composite score with 6 pillars.
+def compute_composite(metrics, fidelity_anchor=None, family_anchor=None, task_refs=None, penalties=None):
+    """Compute transparent 0-100 SparkIndex 2.4 composite score with 6 pillars and integrity deductions.
 
     45% Task Outcomes, Speed, Gates, Long-Context Recall & Prompt NLL:
       - Agentic Quality & Gates (25 pts): 16 * (12-task quality pass rate) + 4 * mean task speed credit
@@ -327,10 +329,24 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None, task_re
     best_conc = fam.get("best_conc_weighted") or cm
     p_conc = 8.0 * min(1.0, cm / max(best_conc, 1e-6)) if (cm and best_conc) else 0.0
 
-    total = p_quality + p_fidelity + p_c4 + p_prefill + p_decode + p_conc
+    raw_exact = p_quality + p_fidelity + p_c4 + p_prefill + p_decode + p_conc
+    pen = penalties or {}
+    pen_exact = float(pen.get("_total_exact", pen.get("total", 0.0)) or 0.0)
+    final_exact = max(0.0, raw_exact - pen_exact)
+    penalties_out = {
+        "vision": round(float(pen.get("vision", 0.0) or 0.0), 1),
+        "context": round(float(pen.get("context", 0.0) or 0.0), 1),
+        "hardware": round(float(pen.get("hardware", 0.0) or 0.0), 1),
+        "clock": round(float(pen.get("clock", 0.0) or 0.0), 1),
+        "total": round(pen_exact, 1),
+        "reasons": list(pen.get("reasons") or []),
+    }
     return {
-        "total": round(total, 1),
-        "total_exact": round(total, 4),
+        "total": round(final_exact, 1),
+        "total_exact": round(final_exact, 4),
+        "raw_total": round(raw_exact, 1),
+        "raw_total_exact": round(raw_exact, 4),
+        "penalties": penalties_out,
         "pillars": {
             "quality": round(p_quality, 1),
             "fidelity": round(p_fidelity, 1),
@@ -424,6 +440,7 @@ def load_and_validate_run(run_dir: Path):
     try:
         build_info = build_access.metadata(entry, result_bytes, result["appliance"].get("serving_engine", ""))
         clock = policy.gpu_clock_metadata(entry, result["appliance"])
+        policy.validate_hardware_telemetry(entry, result)
         flags = policy.precision_flags(entry.get("precision"))
         policy.check_precision_evidence(entry, result["appliance"])
         policy.validate_nll(result["lanes"].get("fidelity"), run_dir / "fidelity.json")
@@ -691,6 +708,7 @@ def load_and_validate_run(run_dir: Path):
         support = capabilities.assess(run_dir, entry, result, result_bytes, build_info["build_access"] != "public", gates_passed)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         return None, [f"{run_dir.name}: {exc}"]
+    hw_mismatch = policy.declared_hardware_mismatch(entry, appliance)
     compiled = {
         "capabilities": support,
         "id": entry["id"],
@@ -707,6 +725,8 @@ def load_and_validate_run(run_dir: Path):
         "engine_tag": entry.get("engine_tag", ""),
         "hardware_short": entry["hardware_short"],
         "hardware_group": entry["hardware_group"],
+        "hardware_mismatch": hw_mismatch,
+        **({"hardware_telemetry": result["hardware_telemetry"]} if "hardware_telemetry" in result else {}),
         **clock,
         "tp_tier": entry.get("tp_tier", "tp1-128gb"),
         "tp_tier_label": entry.get("tp_tier_label", "TP=1 · 128 GB Class"),
@@ -811,7 +831,8 @@ def build(check_only=False, require_families=False):
                 if fid.get("long_32k_nll") is not None and anc.get("long_32k_nll") is not None:
                     fid["long_32k_delta_nll"] = _round(fid["long_32k_nll"] - anc["long_32k_nll"], 4)
             refs = references.get((r["model_family"], r["tp_tier"]), {})
-            r["composite"] = compute_composite(r["metrics"], anc, fam_anc, refs)
+            penalties = policy.compute_penalties(r)
+            r["composite"] = compute_composite(r["metrics"], anc, fam_anc, refs, penalties=penalties)
             if active_only_anchors:
                 for task in r["metrics"]["quality"]["tasks"]:
                     seconds, count = refs.get(task["task"], (None, 0))
@@ -886,7 +907,7 @@ def build(check_only=False, require_families=False):
         "schema_version": 8,
         "badge_thresholds": {"yellow_above": policy.NLL_TOLERANCE, "red_above": policy.NLL_RED},
         "reference_lines": reference_lines,
-        "scoring_version": "2.3",
+        "scoring_version": "2.4",
         "protocol_version": json.loads((ROOT / "protocol.json").read_text())["version"],
         "scoring_weights": SCORING_WEIGHTS,
         "fidelity_anchors": fidelity_anchors,

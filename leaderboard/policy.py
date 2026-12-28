@@ -14,6 +14,7 @@ CORPUS_SHA = sha256(CORPUS_BYTES).hexdigest()
 CORPUS = json.loads(CORPUS_BYTES)
 SHORT_IDS = [c["id"] for c in CORPUS["short"]]
 PLAN = json.loads((ROOT / "protocol.json").read_text())
+CAPABILITY_PROFILES = json.loads((ROOT / "leaderboard/capability_profiles.json").read_text())
 SKIP = PLAN["fidelity"]["skip_tokens"]
 NLL_TOLERANCE = 0.015
 NLL_RED = 0.050
@@ -23,6 +24,38 @@ PROTOCOL_2_GRADER = "452be9d2a9bb19c1085b8048991f6263df9f1b5f"
 PROTOCOL_3_GRADER = "0b54ec63d2a72ba1a1f7e9e921632513ec35ac87"
 PROTOCOL_4_GRADER = "818ce2781b8e2dd060f77154655abf9dcea4441f"
 REDUCED_KV = {"bf12", "fp8", "int8", "int4", "nvfp4", "other-reduced"}
+
+REFERENCE_CLOCK_CAP_MHZ = 2250
+VISION_DISABLED_PENALTY = 8.0
+VISION_UNVERIFIED_PENALTY = 4.0
+CONTEXT_MAX_PENALTY = 8.0
+CONTEXT_UNVERIFIED_PENALTY = 4.0
+HARDWARE_MISMATCH_PENALTY = 25.0
+HARDWARE_UNVERIFIED_PENALTY = 3.0
+CLOCK_UNCAPPED_PENALTY = 5.0
+CLOCK_UNDISCLOSED_PENALTY = 2.5
+
+_NON_GB10_HARDWARE_RE = re.compile(
+    r"(?:"
+    r"\brtx\s*(?:pro\s*)?(?:5090|5080|5070|4090|4080|3090|6000|5000|4000|a6000|a5000|a4000|8000)\b|"
+    r"\brtx\s+pro\s*6000\b|"
+    r"\b(?:h100|h200|h800|b100|b200|b300|gb200|gb300|gh200|a100|a800|a40|a30|a10|l40s?|l4|v100|t4)\b|"
+    r"\bsm_?(?:120a?|100a?|90a?|89|86|80)\b|"
+    r"\bapple\s+(?:silicon|m[1-5])\b|"
+    r"\bmac\s*(?:studio|pro|mini|book)\b|"
+    r"\bm[1-5]\s*(?:pro|max|ultra)\b|"
+    r"\bstrix\s*halo\b|"
+    r"\bryzen\s+ai\s+max\b|"
+    r"\bmi\s*(?:250|300|325|350|355)[xa]?\b|"
+    r"\b(?:radeon|rocm|gaudi|tpu)\b"
+    r")",
+    re.IGNORECASE,
+)
+_GB10_HARDWARE_RE = re.compile(
+    r"(?:\bdgx\s*spark\b|\bgb10\b|\bsm_?121a?\b|\bzgx\b|\bgx10\b|\bgn100\b|\bspark\s+n1x\b)",
+    re.IGNORECASE,
+)
+_COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "eight": 8}
 
 
 def gpu_clock_metadata(entry, appliance):
@@ -236,3 +269,248 @@ def references(runs):
             anchor[key + "_runs"] = ids
         anchors[name] = anchor
     return anchors
+
+
+def expected_gpu_count(tp_tier):
+    match = re.match(r"^tp(\d+)", str(tp_tier or "").strip().lower())
+    return int(match.group(1)) if match else None
+
+
+def is_gb10_gpu(gpu):
+    if not isinstance(gpu, dict):
+        return False
+    name = str(gpu.get("name", "")).strip().lower()
+    cap = str(gpu.get("compute_cap", "")).strip()
+    return ("gb10" in name) or (cap == "12.1")
+
+
+def _extract_leading_count(text):
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    m = re.match(r"^(\d+)\s*[×x]\b", raw, re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    m_word = re.match(r"^(one|two|three|four|eight)\b", raw, re.IGNORECASE)
+    if m_word:
+        return _COUNT_WORDS[m_word.group(1).lower()]
+    return None
+
+
+def _telemetry_gpu_sets(telemetry):
+    sets = []
+    if "gpus" in telemetry and telemetry["gpus"]:
+        sets.append(telemetry["gpus"])
+    samples = telemetry.get("samples")
+    if isinstance(samples, dict):
+        for key in ("start", "end"):
+            sample = samples.get(key)
+            if isinstance(sample, dict) and sample.get("gpus"):
+                sets.append(sample["gpus"])
+    return sets
+
+
+def _telemetry_observed_max_clock(telemetry):
+    values = []
+    if not isinstance(telemetry, dict):
+        return None
+    for src in (telemetry, *((telemetry.get("samples") or {}).values() if isinstance(telemetry.get("samples"), dict) else ())):
+        if not isinstance(src, dict):
+            continue
+        obs = src.get("max_observed_sm_clock_mhz")
+        if isinstance(obs, (int, float)) and not isinstance(obs, bool) and obs > 0:
+            values.append(float(obs))
+        for gpu in (src.get("gpus") or ()):
+            if isinstance(gpu, dict):
+                cur = gpu.get("clocks_current_graphics_mhz")
+                if isinstance(cur, (int, float)) and not isinstance(cur, bool) and cur > 0:
+                    values.append(float(cur))
+    return max(values) if values else None
+
+
+def _telemetry_proves_clock_capped(telemetry, max_mhz=REFERENCE_CLOCK_CAP_MHZ):
+    observed = _telemetry_observed_max_clock(telemetry)
+    if observed is not None and observed > max_mhz:
+        return False
+    gpu_sets = _telemetry_gpu_sets(telemetry)
+    if not gpu_sets:
+        return False
+    for gpus in gpu_sets:
+        app_clocks = [g.get("clocks_applications_graphics_mhz") for g in gpus if isinstance(g, dict)]
+        max_clocks = [g.get("clocks_max_sm_mhz") for g in gpus if isinstance(g, dict)]
+        app_ok = bool(app_clocks) and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= max_mhz for v in app_clocks
+        )
+        max_ok = bool(max_clocks) and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= max_mhz for v in max_clocks
+        )
+        if not (app_ok or max_ok):
+            return False
+    return True
+
+
+def validate_hardware_telemetry(entry, result):
+    """Validate hardware_telemetry if present and check for local GB10 proof or contradictions."""
+    telemetry = (result or {}).get("hardware_telemetry")
+    if telemetry is None:
+        return {"verified_gb10": False, "observed_max_sm_clock_mhz": None, "proves_clock_capped": False}
+    if not isinstance(telemetry, dict):
+        raise ValueError("hardware_telemetry must be an object")
+    expected = expected_gpu_count((entry or {}).get("tp_tier", "tp1-128gb"))
+    if telemetry.get("scope") != "local_endpoint":
+        return {"verified_gb10": False, "observed_max_sm_clock_mhz": None, "proves_clock_capped": False}
+
+    gpu_sets = _telemetry_gpu_sets(telemetry)
+    for gpu_rows in gpu_sets:
+        if not isinstance(gpu_rows, list) or any(not isinstance(g, dict) for g in gpu_rows):
+            raise ValueError("hardware_telemetry.gpus must be a list of GPU objects")
+        if expected is not None and len(gpu_rows) > expected:
+            raise ValueError(
+                f"hardware_telemetry GPU count ({len(gpu_rows)}) exceeds tp_tier "
+                f"{(entry or {}).get('tp_tier', 'tp1-128gb')} (expected <= {expected})"
+            )
+        for gpu in gpu_rows:
+            if not is_gb10_gpu(gpu):
+                raise ValueError(
+                    f"hardware_telemetry detected non-GB10 GPU "
+                    f"({gpu.get('name') or 'unknown'}, compute_cap={gpu.get('compute_cap') or 'unknown'})"
+                )
+
+    top_gpus = telemetry.get("gpus")
+    verified_gb10 = (
+        telemetry.get("verified") is True
+        and isinstance(top_gpus, list)
+        and len(top_gpus) > 0
+        and (expected is None or 1 <= len(top_gpus) <= expected)
+        and all(is_gb10_gpu(g) for g in top_gpus)
+    )
+    samples = telemetry.get("samples")
+    if verified_gb10 and isinstance(samples, dict):
+        for key in ("start", "end"):
+            sample = samples.get(key)
+            if not isinstance(sample, dict) or sample.get("verified") is not True:
+                verified_gb10 = False
+                break
+            s_gpus = sample.get("gpus")
+            if not isinstance(s_gpus, list) or not s_gpus or (expected is not None and len(s_gpus) > expected):
+                verified_gb10 = False
+                break
+
+    observed = _telemetry_observed_max_clock(telemetry)
+    proves_cap = verified_gb10 and _telemetry_proves_clock_capped(telemetry)
+    return {
+        "verified_gb10": verified_gb10,
+        "observed_max_sm_clock_mhz": observed,
+        "proves_clock_capped": proves_cap,
+    }
+
+
+def declared_hardware_mismatch(entry, appliance):
+    """Return True if declared hardware architecture or GPU count conflicts with a Spark/GB10 tier."""
+    entry = entry or {}
+    appliance = appliance or {}
+    expected = expected_gpu_count(entry.get("tp_tier", "tp1-128gb"))
+    if expected is not None:
+        for field in (entry.get("hardware_group"), appliance.get("hardware")):
+            count = _extract_leading_count(field)
+            if count is not None and count != expected:
+                return True
+    combined = " ".join(
+        str(x or "") for x in (entry.get("hardware_group"), entry.get("hardware_short"), appliance.get("hardware"))
+    ).strip()
+    if not combined:
+        return False
+    if _NON_GB10_HARDWARE_RE.search(combined):
+        return True
+    if not _GB10_HARDWARE_RE.search(combined):
+        return True
+    return False
+
+
+def compute_penalties(run, profile=None):
+    """Compute SparkIndex 2.4 integrity deductions for vision, context, hardware, and clock policy."""
+    cap = run.get("capabilities") or {}
+    features = cap.get("features") or {}
+    if profile is None:
+        prof_name = cap.get("profile") or run.get("model_family")
+        profile = CAPABILITY_PROFILES.get(prof_name) or {}
+
+    requires = set(profile.get("requires") or ())
+    native_context = int(profile.get("context") or 0)
+    reasons = []
+
+    # 1. Vision completeness penalty (profile-driven)
+    p_vision = 0.0
+    if "vision" in requires:
+        v_state = features.get("vision", "unverified")
+        if v_state == "verified":
+            p_vision = 0.0
+        elif v_state == "disabled":
+            p_vision = VISION_DISABLED_PENALTY
+            reasons.append("vision_disabled")
+        elif v_state == "unsupported":
+            p_vision = VISION_DISABLED_PENALTY
+            reasons.append("vision_unsupported")
+        else:
+            p_vision = VISION_UNVERIFIED_PENALTY
+            reasons.append("vision_unverified")
+
+    # 2. Full native context establishment penalty (profile-driven)
+    p_context = 0.0
+    if native_context > 0:
+        ctx_limit = run.get("context_limit")
+        if ctx_limit is None:
+            ctx_limit = (run.get("appliance") or {}).get("context_limit")
+        ctx_state = features.get("context", "unverified")
+        valid_limit = isinstance(ctx_limit, int) and not isinstance(ctx_limit, bool) and ctx_limit > 0
+        if (not valid_limit) or (ctx_limit < native_context) or (ctx_state in {"limited", "disabled", "unsupported"}):
+            if valid_limit and ctx_limit < native_context:
+                p_context = min(CONTEXT_MAX_PENALTY, 2.0 + 2.0 * math.log2(native_context / max(int(ctx_limit), 1)))
+            else:
+                p_context = CONTEXT_MAX_PENALTY
+            reasons.append("context_limited")
+        elif ctx_state != "verified":
+            p_context = CONTEXT_UNVERIFIED_PENALTY
+            reasons.append("context_unverified")
+
+    # 3. Hardware mismatch & telemetry verification penalty
+    hw_mismatch = bool(run.get("hardware_mismatch"))
+    if "hardware_mismatch" not in run:
+        hw_mismatch = declared_hardware_mismatch(run, run.get("appliance") or {})
+    tel_info = validate_hardware_telemetry(run, {"hardware_telemetry": run.get("hardware_telemetry")})
+    if hw_mismatch:
+        p_hardware = HARDWARE_MISMATCH_PENALTY
+        reasons.append("hardware_mismatch")
+    elif not tel_info["verified_gb10"]:
+        p_hardware = HARDWARE_UNVERIFIED_PENALTY
+        reasons.append("hardware_unverified")
+    else:
+        p_hardware = 0.0
+
+    # 4. GPU clock policy penalty
+    capped = run.get("gpu_clock_capped")
+    limit_mhz = run.get("gpu_clock_limit_mhz")
+    observed_mhz = tel_info["observed_max_sm_clock_mhz"]
+    if (
+        capped is False
+        or (isinstance(limit_mhz, (int, float)) and not isinstance(limit_mhz, bool) and limit_mhz > REFERENCE_CLOCK_CAP_MHZ)
+        or (isinstance(observed_mhz, (int, float)) and observed_mhz > REFERENCE_CLOCK_CAP_MHZ)
+    ):
+        p_clock = CLOCK_UNCAPPED_PENALTY
+        reasons.append("clock_uncapped")
+    elif capped is None and not tel_info["proves_clock_capped"]:
+        p_clock = CLOCK_UNDISCLOSED_PENALTY
+        reasons.append("clock_undisclosed")
+    else:
+        p_clock = 0.0
+
+    total_exact = p_vision + p_context + p_hardware + p_clock
+    return {
+        "vision": round(p_vision, 1),
+        "context": round(p_context, 1),
+        "hardware": round(p_hardware, 1),
+        "clock": round(p_clock, 1),
+        "total": round(total_exact, 1),
+        "_total_exact": round(total_exact, 4),
+        "reasons": reasons,
+    }
