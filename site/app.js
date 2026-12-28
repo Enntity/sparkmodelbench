@@ -272,7 +272,7 @@ function drawDetails(e, cells) {
     <div>
       ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
-      <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
+      <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a><button type="button" class="link" data-copy="${esc(writeBoard(state))}">Copy link</button>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
       ${reports.filter(r => r.run === e.id).map(report).join("")}
       <details><summary>Feature support</summary>
         ${e.support.details.map((line) => `<p>${esc(line)}</p>`).join("")}
@@ -296,7 +296,8 @@ function drawBoard() {
   const only = (official) => ({ ...state, official, run: null, older: false });
   $("category").innerHTML = counts ? toggle("All engines", counts.all, !official, only(false)) + toggle("Official weights", counts.official, official, only(true)) : "";
   $("sortSelect").innerHTML = COLUMNS.map((c) => option(`Sort by ${c.label}`, { ...state, sort: c.key, reverse: false }, c.key === state.sort)).join("");
-  for (const id of ["tiers", "category", "race", "sortSelect"]) $(id).hidden = !model;
+  for (const id of ["tiers", "category", "race", "copyBoard", "sortSelect"]) $(id).hidden = !model;
+  $("copyBoard").dataset.copy = writeBoard({ ...state, run: null });
   if (document.activeElement !== $("search")) $("search").value = q;
 
   const category = official ? "official weights" : "";
@@ -367,6 +368,7 @@ function drawPick() {
   if (top.source) $("get").href = top.source;
   else $("get").removeAttribute("href");
   $("receipts").href = top.receipts;
+  $("copy").dataset.copy = writeLink(state);
   $("setup").textContent = top.setup;
   $("dial").innerHTML = `${Array.from({ length: TICKS }, (_, i) => `<i style="rotate: ${(i * 360) / TICKS}deg"${i / TICKS < top.index / 100 ? ' class="on"' : ""}></i>`).join("")}<p><b>${top.index.toFixed(1)}</b>SparkIndex</p>`;
   $("facts").innerHTML = now.facts.map((f) => {
@@ -457,12 +459,14 @@ function listen() {
     if (id !== now.left.id) go(writeLink({ ...state, run: id }));
     $("compare").scrollIntoView({ behavior: still.matches ? "auto" : "smooth" });
   });
-  $("copy").addEventListener("click", async () => {
-    const url = new URL(writeLink(state), location.href).href;
+  document.addEventListener("click", async (e) => {
+    const button = e.target.closest("[data-copy]");
+    if (!button) return;
+    const url = new URL(button.dataset.copy, location.href).href;
     try {
       await navigator.clipboard.writeText(url);
-      $("copy").textContent = "Copied";
-      setTimeout(() => { $("copy").textContent = "Copy link"; }, 1600);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy link"; }, 1600);
     } catch (_) {
       prompt("Copy this link:", url);
     }
