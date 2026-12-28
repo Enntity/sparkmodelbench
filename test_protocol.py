@@ -535,7 +535,7 @@ class ProtocolTest(unittest.TestCase):
             with patch.object(lb, "OUT_PATH", path):
                 self.assertEqual(lb.build(), 0)
             payload = json.loads(path.read_text())
-        self.assertEqual(payload["scoring_version"], "2.3")
+        self.assertEqual(payload["scoring_version"], "2.4")
         refs = lb.task_references(payload["runs"])
         for run in payload["runs"]:
             group = refs.get((run["model_family"], run["tp_tier"]), {})
@@ -743,29 +743,44 @@ class PrecisionPolicyTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gpu_clock_metadata(entry, appliance)
 
-    def test_gpu_clock_does_not_change_metrics_or_scores(self):
-        from leaderboard import build as lb
+    def test_gpu_clock_preserves_raw_metrics_and_applies_clock_penalty(self):
+        from leaderboard import build as lb, policy
         import shutil
 
         source = lb.RUNS_DIR / "glm-kindlingai-gr8-v120"
         original, errors = lb.load_and_validate_run(source)
         self.assertEqual(errors, [])
         self.assertNotIn("gpu_clock_capped", original)
+        orig_pen = policy.compute_penalties(original)
+        self.assertEqual(orig_pen["clock"], 2.5)
+        self.assertIn("clock_undisclosed", orig_pen["reasons"])
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / source.name
             shutil.copytree(source, path)
             entry = path / "entry.json"
             meta = json.loads(entry.read_text())
-            for clock in ({"gpu_clock_capped": False},
-                          {"gpu_clock_capped": True, "gpu_clock_limit_mhz": 1900}):
+            for clock, expected_clock_pen in (
+                ({"gpu_clock_capped": False}, 5.0),
+                ({"gpu_clock_capped": True, "gpu_clock_limit_mhz": 2520}, 5.0),
+                ({"gpu_clock_capped": True, "gpu_clock_limit_mhz": 2200}, 0.0),
+                ({"gpu_clock_capped": True, "gpu_clock_limit_mhz": 1900}, 0.0),
+            ):
                 entry.write_text(json.dumps({**meta, **clock}))
                 run, errors = lb.load_and_validate_run(path)
                 self.assertEqual(errors, [])
                 for key, value in clock.items():
                     self.assertEqual(run[key], value)
                 self.assertEqual(run["metrics"], original["metrics"])
-                self.assertEqual(lb.compute_composite(run["metrics"]),
-                                 lb.compute_composite(original["metrics"]))
+                pen = policy.compute_penalties(run)
+                self.assertEqual(pen["clock"], expected_clock_pen)
+                comp_orig = lb.compute_composite(original["metrics"], penalties=orig_pen)
+                comp_run = lb.compute_composite(run["metrics"], penalties=pen)
+                self.assertEqual(comp_run["raw_total_exact"], comp_orig["raw_total_exact"])
+                self.assertAlmostEqual(
+                    comp_run["total_exact"],
+                    max(0.0, comp_run["raw_total_exact"] - pen["_total_exact"]),
+                    places=4,
+                )
 
     def test_c4_transport_errors_do_not_set_the_speed_reference(self):
         from leaderboard import build as lb
@@ -1040,6 +1055,286 @@ class RankedDecodeTests(unittest.TestCase):
             (path / "rigmark.json").write_text(json.dumps(raw))
             with self.assertRaises(ValueError):
                 d.validate(path, result)
+
+
+class IntegrityScoringTest(unittest.TestCase):
+    def _clean_telemetry(self, count=1, name="NVIDIA GB10", cap="12.1", cur_mhz=2190, max_mhz=3003, app_mhz=None):
+        gpus = [{
+            "name": name,
+            "pci_device_id": "0x290010DE",
+            "memory_total_mib": None,
+            "clocks_max_sm_mhz": max_mhz,
+            "clocks_applications_graphics_mhz": app_mhz,
+            "clocks_current_graphics_mhz": cur_mhz,
+            "enforced_power_limit_w": 140.0,
+            "driver_version": "580.178.04",
+            "compute_cap": cap,
+        } for _ in range(count)]
+        sample = {
+            "scope": "local_endpoint",
+            "verified": True,
+            "arch": "aarch64",
+            "mem_total_kib": 134217728,
+            "gpu_count": count,
+            "gpus": gpus,
+            "max_observed_sm_clock_mhz": cur_mhz,
+        }
+        return {**sample, "samples": {"start": sample, "end": sample}}
+
+    def _clean_run(self, **overrides):
+        base = {
+            "id": "clean-run",
+            "model_family": "Qwen4-35B-A3B",
+            "tp_tier": "tp1-128gb",
+            "hardware_group": "1× DGX Spark",
+            "hardware_short": "1× DGX Spark (TP1)",
+            "context_limit": 1048576,
+            "gpu_clock_capped": True,
+            "gpu_clock_limit_mhz": 2200,
+            "appliance": {"hardware": "1x NVIDIA DGX Spark (GB10, 128 GB unified memory)", "context_limit": 1048576},
+            "capabilities": {
+                "profile": "Qwen4-35B-A3B",
+                "status": "complete",
+                "features": {
+                    "text": "verified", "chat": "verified", "tools": "verified",
+                    "reasoning": "verified", "context": "verified", "vision": "verified", "video": "verified",
+                },
+            },
+            "hardware_telemetry": self._clean_telemetry(count=1, cur_mhz=2190),
+        }
+        base.update(overrides)
+        return base
+
+    def test_clean_run_gets_zero_penalty(self):
+        from leaderboard import build as lb, policy
+        run = self._clean_run()
+        pen = policy.compute_penalties(run)
+        self.assertEqual(pen["vision"], 0.0)
+        self.assertEqual(pen["context"], 0.0)
+        self.assertEqual(pen["hardware"], 0.0)
+        self.assertEqual(pen["clock"], 0.0)
+        self.assertEqual(pen["total"], 0.0)
+        self.assertEqual(pen["reasons"], [])
+        metrics = {
+            "quality": {"passed": 12, "total": 12, "tasks": []},
+            "gates_passed": 15, "gates_total": 15,
+            "needles": {"passed": 24, "total": 24, "depths_run": 4, "depths_total": 4},
+            "fidelity": {"supported": True, "short_nll": 1.0, "long_32k_nll": 1.0,
+                         "short_non_finite": 0, "short_tokens": 1000,
+                         "long_32k_non_finite": 0, "long_32k_tokens": 1000},
+            "c4": {"median_wall_s": 40.0, "max_gap_s": 1.0, "all_complete": True,
+                   "token_completion_rate": 1.0, "visible_completion_rate": 1.0},
+            "prefill": {"32768": {"cold_tokens_s": 2000.0, "cold_ttft_s": 16.0, "replay_ttft_s": 0.2}},
+            "decode": {"code": {"tokens_s": 80.0}, "prose": {"tokens_s": 60.0}, "structured": {"tokens_s": 90.0}},
+            "concurrency": {"8": {"aggregate_tokens_s": 120.0}},
+        }
+        comp = lb.compute_composite(metrics, {"short_nll": 1.0, "long_32k_nll": 1.0}, penalties=pen)
+        self.assertEqual(comp["total"], comp["raw_total"])
+        self.assertEqual(comp["total_exact"], comp["raw_total_exact"])
+        self.assertEqual(comp["penalties"], {"vision": 0.0, "context": 0.0, "hardware": 0.0, "clock": 0.0, "total": 0.0, "reasons": []})
+
+    def test_vision_penalties_are_profile_driven(self):
+        from leaderboard import policy
+        for state, expected, reason in (
+            ("verified", 0.0, None),
+            ("unverified", 4.0, "vision_unverified"),
+            ("reported", 4.0, "vision_unverified"),
+            ("disabled", 8.0, "vision_disabled"),
+            ("unsupported", 8.0, "vision_unsupported"),
+        ):
+            run = self._clean_run()
+            run["capabilities"]["features"]["vision"] = state
+            pen = policy.compute_penalties(run)
+            self.assertEqual(pen["vision"], expected, state)
+            if reason:
+                self.assertIn(reason, pen["reasons"])
+            else:
+                self.assertEqual(pen["reasons"], [])
+
+        # Text-only profiles without vision requirement incur zero vision penalty.
+        for model, ctx in (("ERNIE-5.5-Flash", 1048576), ("MiniCPM5-15B-A2.5B", 524288)):
+            run = self._clean_run(
+                model_family=model,
+                context_limit=ctx,
+                appliance={"hardware": "1x NVIDIA DGX Spark (GB10)", "context_limit": ctx},
+                capabilities={"profile": model, "features": {"text": "verified", "chat": "verified",
+                              "tools": "verified", "reasoning": "verified", "context": "verified"}},
+            )
+            pen = policy.compute_penalties(run)
+            self.assertEqual(pen["vision"], 0.0, model)
+            self.assertEqual(pen["total"], 0.0, model)
+
+    def test_context_establishment_penalties(self):
+        from leaderboard import policy
+        for limit, state, expected, reason in (
+            (1048576, "verified", 0.0, None),
+            (1048576, "reported", 4.0, "context_unverified"),
+            (1048576, "unverified", 4.0, "context_unverified"),
+            (1048576, "limited", 8.0, "context_limited"),
+            (524288, "limited", 4.0, "context_limited"),
+            (270336, "limited", 5.9, "context_limited"),
+            (131072, "limited", 8.0, "context_limited"),
+            (0, "unverified", 8.0, "context_limited"),
+            (None, "unverified", 8.0, "context_limited"),
+        ):
+            run = self._clean_run(context_limit=limit)
+            run["appliance"]["context_limit"] = limit
+            run["capabilities"]["features"]["context"] = state
+            pen = policy.compute_penalties(run)
+            self.assertEqual(pen["context"], expected, (limit, state))
+            if reason:
+                self.assertIn(reason, pen["reasons"])
+
+        # Profile with context=0 (unresolved historical reference) gets 0 context penalty.
+        run = self._clean_run(
+            model_family="Nemotron Super VL",
+            context_limit=131072,
+            capabilities={"profile": "Nemotron Super VL", "features": {"vision": "verified", "context": "unverified"}},
+        )
+        self.assertEqual(policy.compute_penalties(run)["context"], 0.0)
+
+    def test_hardware_mismatch_telemetry_and_clock_penalties(self):
+        from leaderboard import build as lb, policy
+        import shutil
+
+        # Legitimate GB10 OEMs pass with zero hardware mismatch.
+        for tier, hg, ah in (
+            ("tp1-128gb", "1× DGX Spark", "1x NVIDIA DGX Spark (GB10, 128 GB)"),
+            ("tp1-128gb", "1× HP ZGX Nano", "1x HP ZGX Nano (NVIDIA GB10)"),
+            ("tp2-256gb", "2× ASUS Ascent GX10", "2x ASUS Ascent GX10 (NVIDIA GB10)"),
+            ("tp4-512gb", "4× DGX Spark", "4x NVIDIA GB10: 2x DGX Spark + 1x ASUS Ascent GX10 + 1x Acer Veriton GN100"),
+        ):
+            self.assertFalse(policy.declared_hardware_mismatch({"tp_tier": tier, "hardware_group": hg}, {"hardware": ah}))
+
+        # Non-GB10 architectures and GPU count mismatches trigger -25.0 hardware_mismatch.
+        for tier, hg, ah in (
+            ("tp1-128gb", "1× RTX 5090", "1x NVIDIA GeForce RTX 5090 (32 GB)"),
+            ("tp1-128gb", "1× RTX PRO 6000", "1x NVIDIA RTX PRO 6000 Blackwell Workstation Edition (96 GB)"),
+            ("tp1-128gb", "1× NVIDIA H100", "1x NVIDIA H100 SXM5 80GB"),
+            ("tp1-128gb", "1× NVIDIA B200", "1x NVIDIA B200"),
+            ("tp1-128gb", "1× Mac Studio M4 Max", "Apple Silicon M4 Max 128 GB"),
+            ("tp1-128gb", "1× AMD Strix Halo", "AMD Ryzen AI Max+ 395 Strix Halo"),
+            ("tp1-128gb", "2× DGX Spark", "2x NVIDIA DGX Spark (GB10)"),
+            ("tp2-256gb", "2× DGX Spark", "4x NVIDIA DGX Spark (GB10)"),
+        ):
+            self.assertTrue(policy.declared_hardware_mismatch({"tp_tier": tier, "hardware_group": hg}, {"hardware": ah}), (tier, hg, ah))
+            run = self._clean_run(tp_tier=tier, hardware_group=hg, hardware_short=hg,
+                                  appliance={"hardware": ah, "context_limit": 1048576}, hardware_telemetry=None)
+            pen = policy.compute_penalties(run)
+            self.assertEqual(pen["hardware"], 25.0)
+            self.assertIn("hardware_mismatch", pen["reasons"])
+            self.assertNotIn("hardware_unverified", pen["reasons"])
+
+        # Multi-node TP>=2 Spark clusters report 1 local GB10 GPU on the head node; allow 1 <= count <= expected.
+        tp2_run = self._clean_run(
+            tp_tier="tp2-256gb",
+            hardware_group="2× DGX Spark",
+            hardware_short="2× DGX Spark",
+            appliance={"hardware": "2x NVIDIA DGX Spark (GB10)", "context_limit": 1048576},
+            hardware_telemetry=self._clean_telemetry(count=1, name="NVIDIA GB10", cap="12.1"),
+        )
+        tp2_pen = policy.compute_penalties(tp2_run)
+        self.assertEqual(tp2_pen["hardware"], 0.0)
+        self.assertEqual(tp2_pen["reasons"], [])
+
+        # Missing / remote telemetry on valid GB10 hardware incurs -3.0 hardware_unverified.
+        for tel in (None, {"scope": "remote_endpoint", "verified": False}, {"scope": "local_endpoint", "verified": False, "gpus": []}):
+            run = self._clean_run(hardware_telemetry=tel)
+            pen = policy.compute_penalties(run)
+            self.assertEqual(pen["hardware"], 3.0)
+            self.assertIn("hardware_unverified", pen["reasons"])
+
+        # Clock policy checks: uncapped, >2250 cap, observed >2250, undisclosed, capped <=2250.
+        self.assertEqual(policy.compute_penalties(self._clean_run(gpu_clock_capped=False, gpu_clock_limit_mhz=None))["clock"], 5.0)
+        self.assertEqual(policy.compute_penalties(self._clean_run(gpu_clock_capped=True, gpu_clock_limit_mhz=2520))["clock"], 5.0)
+        self.assertEqual(
+            policy.compute_penalties(self._clean_run(hardware_telemetry=self._clean_telemetry(cur_mhz=2800)))["clock"],
+            5.0,
+        )
+        self.assertEqual(policy.compute_penalties(self._clean_run(gpu_clock_capped=None, gpu_clock_limit_mhz=None))["clock"], 2.5)
+        self.assertEqual(policy.compute_penalties(self._clean_run(gpu_clock_capped=True, gpu_clock_limit_mhz=2250))["clock"], 0.0)
+        self.assertEqual(
+            policy.compute_penalties(self._clean_run(
+                gpu_clock_capped=None, gpu_clock_limit_mhz=None,
+                hardware_telemetry=self._clean_telemetry(cur_mhz=2180, app_mhz=2200),
+            ))["clock"],
+            0.0,
+        )
+
+        # Telemetry contradicting entry.json fails load_and_validate_run.
+        source = lb.RUNS_DIR / "glm-kindlingai-gr8-v120"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / source.name
+            shutil.copytree(source, path)
+            receipt = path / "result.json"
+            base_res = json.loads(receipt.read_text())
+            entry_p = path / "entry.json"
+            entry_data = json.loads(entry_p.read_text())
+            from unittest.mock import patch
+            for bad_tel, expected_msg in (
+                (self._clean_telemetry(count=1, name="NVIDIA RTX PRO 6000", cap="12.0"), "non-GB10"),
+                (self._clean_telemetry(count=2, name="NVIDIA GB10", cap="12.1"), "GPU count"),
+            ):
+                bad_res = {**base_res, "hardware_telemetry": bad_tel}
+                receipt.write_text(json.dumps(bad_res))
+                entry_p.write_text(json.dumps({
+                    **entry_data,
+                    "tp_tier": "tp1-128gb",
+                    "hardware_group": "1× DGX Spark",
+                    "build_access": "public",
+                    "build_revision": "a" * 40,
+                    "base_engine": "gr8",
+                    "source_url": "https://example.org/releases/test",
+                    "capabilities": dict.fromkeys(("text", "chat", "tools", "reasoning", "vision", "context"), "unverified"),
+                }))
+                with patch.dict(lb.HISTORICAL, {path.name: hashlib.sha256(receipt.read_bytes()).hexdigest()}):
+                    _, errors = lb.load_and_validate_run(path)
+                self.assertTrue(any(expected_msg in e for e in errors), errors)
+
+        # Mismatched hardware runs cannot set family speed anchors.
+        fast_bad = {"hardware_mismatch": True, "metrics": {"decode": {"code": {"tokens_s": 900.0}, "prose": {"tokens_s": 900.0}, "structured": {"tokens_s": 900.0}}, "prefill": {}, "concurrency": {}}}
+        normal = {"hardware_mismatch": False, "metrics": {"decode": {"code": {"tokens_s": 100.0}, "prose": {"tokens_s": 100.0}, "structured": {"tokens_s": 100.0}}, "prefill": {}, "concurrency": {}}}
+        anchors = lb.compute_family_anchors([fast_bad, normal])
+        self.assertEqual(anchors["best_decode_gm"], 100.0)
+
+    def test_capture_hardware_telemetry_helper(self):
+        from unittest.mock import MagicMock, patch
+        import run as runner
+
+        self.assertEqual(
+            runner.capture_hardware_telemetry("https://remote.example.com:8000"),
+            {"scope": "remote_endpoint", "verified": False},
+        )
+        fake_proc = MagicMock(stdout="NVIDIA GB10, 0x290010DE, [N/A], 3003, [N/A], 2190, 140.00, 580.178.04, 12.1\n")
+        with patch.object(runner.subprocess, "run", return_value=fake_proc):
+            start = runner.capture_hardware_telemetry("http://127.0.0.1:8000")
+        self.assertTrue(start["verified"])
+        self.assertEqual(start["scope"], "local_endpoint")
+        self.assertEqual(start["gpu_count"], 1)
+        self.assertEqual(start["gpus"][0]["name"], "NVIDIA GB10")
+        self.assertEqual(start["gpus"][0]["compute_cap"], "12.1")
+        self.assertIsNone(start["gpus"][0]["memory_total_mib"])
+        self.assertEqual(start["max_observed_sm_clock_mhz"], 2190)
+
+        fake_end = MagicMock(stdout="NVIDIA GB10, 0x290010DE, [N/A], 3003, [N/A], 2205, 140.00, 580.178.04, 12.1\n")
+        with patch.object(runner.subprocess, "run", return_value=fake_end):
+            end = runner.capture_hardware_telemetry("http://localhost:8000")
+        merged = runner.merge_hardware_telemetry(
+            start,
+            end,
+            active_clocks={"max_observed_sm_clock_mhz": 2548, "clock_sample_count": 12},
+        )
+        self.assertTrue(merged["verified"])
+        self.assertEqual(merged["max_observed_sm_clock_mhz"], 2548)
+        self.assertEqual(merged["clock_sample_count"], 12)
+        self.assertIn("start", merged["samples"])
+        self.assertIn("end", merged["samples"])
+
+        with patch.object(runner.subprocess, "run", side_effect=FileNotFoundError("nvidia-smi not found")):
+            missing = runner.capture_hardware_telemetry("http://127.0.0.1:8000")
+        self.assertFalse(missing["verified"])
+        self.assertEqual(missing["scope"], "local_endpoint")
+        self.assertIn("probe_error", missing)
 
 
 if __name__ == "__main__":

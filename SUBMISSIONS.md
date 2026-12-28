@@ -1,6 +1,6 @@
 # SparkModelBench submission rules
 
-**Ranked Protocol 5 is required for every new measurement.** SparkIndex 2.3 weights are unchanged. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
+**Ranked Protocol 5 is required for every new measurement.** SparkIndex 2.4 keeps the six base pillar weights and adds transparent integrity deductions for required vision completeness, full native context establishment, hardware verification, and GPU clock policy. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
 
 ## Protocol 5 cutoff
 
@@ -28,7 +28,7 @@ Each engine family gets **one ranked row per model and hardware tier**. We selec
 - Versions, presets, clocks, context sizes, KV settings, quantizations and weight suppliers stay together. Changing a package name, publisher, repository or wrapper alone cannot create another place. For example, ArcFlash Sprint, Turbo and Quality compete for one place.
 - An independently maintained fork can qualify as a separate family. Link the upstream revision and document substantive implementation changes and how to obtain the fork. Shared upstream code alone does not settle family identity.
 - Maintainers may approve **at most two rows** when a family offers distinct, reproducible performance and strict modes with materially different precision guarantees. Show the launch settings and serving paths for both. The strict representative must run its checkpoint unmodified (`badges.unchanged`). The other comes from the performance runs that do not. A preset name or a second quant alone is insufficient. The same rules apply to Enntity.
-- Use a stable package ID. Describe any requested distinction in the PR. Leave [the registry](leaderboard/engine_families.json) to maintainers. New package IDs get provisional groupings in local builds until reviewed. Grouping applies to all historical runs and leaves SparkIndex 2.3 scoring and its package references intact.
+- Use a stable package ID. Describe any requested distinction in the PR. Leave [the registry](leaderboard/engine_families.json) to maintainers. New package IDs get provisional groupings in local builds until reviewed. Grouping applies to all historical runs and leaves SparkIndex 2.4 scoring and its package references intact.
 
 ## Build metadata in entry.json
 
@@ -55,7 +55,7 @@ Add these fields alongside the [precision and hardware metadata](README.md#submi
 
 ## Feature support
 
-**All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Official weights** independently requires the model maker’s own release, [run unmodified](README.md#serving-precision). Somebody else’s quant shows its publisher and ranks under All engines. A build can qualify for either, both or neither. Always disclose missing features, including on official weights. All engines and Official weights each rank the best qualifying run per engine family and approved mode within a model and hardware tier. These checks add no points and never change overall rankings.
+**All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Official weights** independently requires the model maker’s own release, [run unmodified](README.md#serving-precision). Somebody else’s quant shows its publisher and ranks under All engines. A build can qualify for either, both or neither. Always disclose missing features, including on official weights. All engines and Official weights each rank the best qualifying run per engine family and approved mode within a model and hardware tier. Under SparkIndex 2.4, raw pillar scores (`raw_total`) remain separate while profile-driven integrity deductions apply for disabled/unverified required vision, limited/unverified native context, unverified or mismatched hardware, and uncapped or undisclosed GPU clocks. On local endpoints, `run.py` automatically records local `hardware_telemetry` (start/end GPU snapshots plus active-run peak SM clock) in `result.json` before computing `SHA256SUMS`.
 
 Add a `capabilities` object to every new entry. Include every key in the model’s [reference profile](leaderboard/capability_profiles.json). For example, a NemoChonk Nano build with vision turned off and a shorter context window could declare
 

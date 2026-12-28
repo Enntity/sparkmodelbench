@@ -18,6 +18,7 @@ export const COLUMNS = [
   { key: "c8_agg", part: "concurrency", award: "Fastest 8 at once", about: "Eight short requests together, combined", label: "8 at once", unit: "total tok/s", mark: true, bar: true, value: (e) => e.eight, show: (e) => one(e.eight) },
 ];
 const PARTS = [["quality", "Agent tasks", 25], ["fidelity", "Lookups and predictions", 20], ["c4", "Four long requests", 20], ["prefill", "Reading prompts", 15], ["decode", "Writing", 12], ["concurrency", "Many requests", 8]];
+const PENALTY_PARTS = [["vision", "Vision completeness"], ["context", "Full native context"], ["hardware", "Hardware verification"], ["clock", "GPU clock policy"]];
 const MEDALS = ["", "gold", "silver", "bronze"];
 
 const part = (n, of) => (of ? n / of : null);
@@ -89,11 +90,12 @@ function sorted(engines, { sort, reverse }) {
 function toSection(group, engines, state) {
   const { model, tier, engines: everyone } = group;
   const ranked = categoryRuns(group, state).filter((e) => !e.archived), placeIn = (list, engine) => 1 + list.filter((e) => e.index > engine.index).length;
-  const contested = ranked.length > 1, official = ranked.filter((e) => e.weights.official);
-  const best = COLUMNS.map((c) => { const all = ranked.filter((e) => !unsound(e, c.field)).map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
-  const leads = (e, i) => !e.archived && !unsound(e, COLUMNS[i].field) && has(best[i]) && COLUMNS[i].value(e) === best[i];
-  const awards = (e) => (e.archived ? [] : [
-    official.length < ranked.length && e.weights.official && e.exact === Math.max(...official.map((x) => x.exact)) && { label: "Best official", about: "Highest score here on the model maker’s own weights, unmodified" },
+  const eligible = ranked.filter((e) => !e.hardwareMismatch);
+  const contested = eligible.length > 1, official = eligible.filter((e) => e.weights.official);
+  const best = COLUMNS.map((c) => { const all = eligible.filter((e) => !unsound(e, c.field)).map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
+  const leads = (e, i) => !e.archived && !e.hardwareMismatch && !unsound(e, COLUMNS[i].field) && has(best[i]) && COLUMNS[i].value(e) === best[i];
+  const awards = (e) => (e.archived || e.hardwareMismatch ? [] : [
+    official.length < eligible.length && e.weights.official && e.exact === Math.max(...official.map((x) => x.exact)) && { label: "Best official", about: "Highest score here on the model maker’s own weights, unmodified" },
     e.tasksOf > 0 && e.tasks === e.tasksOf && { label: "Every task passed", about: `${e.tasks} of ${e.tasksOf} agent tasks`, part: "quality" },
     ...COLUMNS.map((c, i) => c.award && leads(e, i) && { label: c.award, about: `${c.about}. ${c.show(e)}, the best full result here`, part: c.part }),
   ].filter(Boolean));
@@ -101,8 +103,9 @@ function toSection(group, engines, state) {
     model, tier, state: { ...state, model, tier, run: null },
     rows: sorted(engines, state).map((engine) => {
       const place = engine.archived ? "–" : placeIn(ranked, engine), among = placeIn(everyone, engine);
+      const medalPlace = engine.archived || engine.hardwareMismatch ? null : placeIn(eligible, engine);
       return {
-        engine, place, of: ranked.length, medal: (contested && MEDALS[place]) || "", awards: awards(engine), warnings: warningsFor(engine), parts: partsOf(engine),
+        engine, place, of: ranked.length, medal: (contested && medalPlace && MEDALS[medalPlace]) || "", awards: awards(engine), warnings: warningsFor(engine), parts: partsOf(engine),
         overall: engine.archived || !everyone.some((e) => e.id === engine.id) || among === place ? "" : `#${among} overall`, note: engine.variant === model ? "" : engine.variant,
         cells: COLUMNS.map((c, i) => {
           const value = c.value(engine);
@@ -150,12 +153,28 @@ export function latest(board, state) {
 
 const versionsOf = (board, e) => [...board.byId.values()].filter((x) => x.familyKey === e.familyKey && x.model === e.model && x.tier === e.tier);
 const partsOf = (e) => PARTS.map(([key, label, max]) => ({ key, label, max, points: one(e.pillars[key]), share: e.pillars[key] / max }));
+const penaltiesOf = (e) => {
+  const p = e.penalties || { vision: 0, context: 0, hardware: 0, clock: 0, total: 0, reasons: [] };
+  const totalValue = Number(p.total || 0);
+  return {
+    total: one(totalValue),
+    totalValue,
+    reasons: p.reasons || [],
+    items: PENALTY_PARTS.filter(([key]) => Number(p[key] || 0) > 0).map(([key, label]) => ({
+      key,
+      label,
+      points: `−${one(p[key])}`,
+      value: Number(p[key]),
+    })),
+  };
+};
 
 // What opens under a row.
 export function details(board, e) {
   const versions = versionsOf(board, e);
   return {
     points: partsOf(e),
+    penalties: penaltiesOf(e),
     setup: [e.full, e.base ? `Base engine · ${e.base}` : "", e.variant === e.model ? "" : e.variant, e.setup, e.context ? `${whole(e.context)} token context` : ""].filter(Boolean),
     cautions: [...cautionsFor(e), ...COLUMNS.filter((c) => e.stars[c.field]).map((c) => `* ${e.stars[c.field]}`)],
     notes: [e.detail, e.notes].filter(Boolean),
