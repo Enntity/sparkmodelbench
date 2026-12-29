@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=16";
-import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=16";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=17";
+import { COLUMNS, PREVIEW_PARTS, boardView, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=17";
 import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=11";
 
@@ -223,6 +223,7 @@ const medalOr = (medal, place) => (medal ? `<span class="medal" title="${medal[0
 const chips = ({ engine: e, awards, warnings }) => `<span class="chips">${[
   ...awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)),
   e.ours && '<b class="chip">Made by Enntity</b>', e.weights.official && !state.official && chip("", "check", e.weights.label, e.weights.says), e.weights.published && `<b class="chip" title="${esc(e.weights.says)}">${esc(e.weights.label)}</b>`, e.support.complete && chip("", "check", e.support.summary),
+  e.preview && `<b class="chip" title="Reviewed comparisons with a stable reference, single and concurrent">${e.preview.measured_decode ? `Decode tested ${e.preview.measured_decode}/2` : "Decode unverified"}</b>`,
   ...[e.unavailable, ...(e.support.limited ? e.support.summary.split(" · ") : []), ...warnings].filter(Boolean).map((w) => chip("warn", "alert", w)),
 ].filter(Boolean).join("")}</span>`;
 const units = (tier) => `<span class="units">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}</span>`;
@@ -267,14 +268,34 @@ const drawClosest = (rows, tier) => `<p class="alert">${icon("alert")}No engine 
     `<span class="where"><small>${row.place === "–" ? "Not ranked. This engine places with a higher-scoring run" : `#${row.place} of ${row.of} among all engines`}</small></span>`)).join("")}</ul>` : ""}`;
 
 function adjustment(e) {
-  if (!e.deductions) return "";
-  const lines = Object.entries(e.deductions).map(([feature, cost]) => {
+  const s = e.preview;
+  if (!s) return "";
+  const g = s.generation, t = s.telemetry;
+  const lines = Object.entries(s.deductions).map(([feature, cost]) => {
     const reason = e.support.descriptions[feature];
     const label = feature === "context" ? `${e.context.toLocaleString("en-US")} tokens · ${reason}` : reason;
     return `<span>−${cost.toFixed(2)} ${esc(label)}</span>`;
   });
-  return `<p class="adjustment"><strong>2.3 raw ${e.raw.toFixed(1)} → 2.4 preview ${e.index.toFixed(1)}</strong>
-    ${lines.join("") || " · No deductions"}</p>`;
+  const seconds = (values) => values.map((n) => n == null ? "–" : n.toFixed(2)).join(" / ");
+  const pct = (n) => n == null ? "unavailable" : `${(100 * n).toFixed(1)}%`;
+  const evidence = [
+    `Prompt NLL measured · ${s.measured_prompt.join(" and ") || "neither test"}`,
+    `Decode · ${g?.status || "no generation receipt"} · ${s.measured_decode}/2 loads scored`,
+    g && `Generation request errors · ${g.errors}`,
+    g?.reference && `Reference · ${g.reference}`,
+    ...Object.entries(g?.profiles || {}).map(([k, v]) =>
+      `${k} at once · ${v.stable}/${v.expected} stable · ${v.compared} paired${v.overlap ? "" : " · missing overlap"} · prefix agreement ${pct(v.agreement)} · identical repeats ${pct(v.repeat)} · trace matches ordinary output ${pct(v.trace_parity)} · shared-token TV ${v.shared_tv ?? "–"} · ΔNLL ${v.delta_nll ?? "–"} (${v.paired_tokens} tokens)`),
+    s.ttft.length ? `Median wait for first token by arrival (s) · ${seconds(s.ttft)}` : "Four-stream timing unavailable",
+    `Four-stream points (out of 20 before scaling) · ${s.c4.wall.toFixed(2)} wall · ${s.c4.first.toFixed(2)} startup · ${s.c4.continuity.toFixed(2)} continuity · ${s.c4.completion.toFixed(2)} completion`,
+    ...(s.timeline || []).map((r, i) => `Round ${i + 1} (s) · first event ${seconds(r.first)} · first visible ${seconds(r.visible)} · longest gaps ${seconds(r.gaps)}`),
+    t && `Telemetry · ${t.scope} · ${t.count} local samples · ${t.devices.join(", ")} · peak SM MHz ${t.peak_mhz ?? "–"}`,
+    ...Object.entries(g?.execution || {}).map(([k, v]) => `${k.replaceAll("_", " ")} · ${v}`),
+  ];
+  return `<p class="adjustment"><strong>2.3 ${e.raw.toFixed(1)} · 2.4 preview ${e.index.toFixed(1)}</strong>
+    <br>Decode fidelity ${s.pillars.generation.toFixed(1)}/12 · ${s.measured_decode}/2 loads scored
+    ${lines.join("")}</p>
+    <details class="evidence"><summary>Protocol ${esc(s.protocol)} · score evidence</summary>
+    ${evidence.filter(Boolean).map((line) => `<p>${esc(line)}</p>`).join("")}</details>`;
 }
 
 function drawDetails(e, cells) {
@@ -420,6 +441,8 @@ function follow() {
   const preview = Boolean(previewBoard) && new URLSearchParams(location.search).get("score") === "2.4";
   board = preview ? previewBoard : stableBoard;
   $("scoreNote").hidden = !preview;
+  $("previewParts").hidden = !preview;
+  $("stableParts").hidden = preview;
   for (const id of ["stableScore", "previewScore"]) {
     const next = id === "previewScore";
     $(id).href = scoreLink(location.search, next);
@@ -504,11 +527,13 @@ $("theme").addEventListener("click", () => {
 });
 
 try {
-  const response = await fetch("data/leaderboard.json?v=13", { cache: "no-cache" });
+  const response = await fetch("data/leaderboard.json?v=14", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const data = await response.json();
   stableBoard = loadBoard(data);
-  if (data.sparkindex_24) {
+  if (data.sparkindex_24 && data.sparkindex_24[data.runs[0]?.id]?.pillars) {
+    $("previewParts").innerHTML = PREVIEW_PARTS.map(([key, label, max]) =>
+      `<div style="--share:${max * 100 / 30}%; --part:var(--${key})"><dt>${label}</dt><dd>${max}</dd></div>`).join("");
     previewBoard = loadBoard(data, true);
     $("scoreVersion").hidden = false;
   }

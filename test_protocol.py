@@ -728,6 +728,25 @@ class SparkIndexPreviewTest(unittest.TestCase):
                 server.shutdown()
                 thread.join()
 
+    def test_staggered_c4_replays_raw_timestamps(self):
+        from leaderboard import protocol6
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            rows = [dict(stream=i, start_s=i, end_s=8, complete=True,
+                         events=[dict(s=5, visible=False), dict(s=6, visible=True), dict(s=7, visible=True)])
+                    for i in range(4)]
+            summary = dict(wall_s=8, complete=True,
+                           streams=[dict(ttft_s=5-i, max_visible_gap_s=1) for i in range(4)])
+            result = dict(lanes=dict(c4={str(i): summary for i in range(1, 4)}))
+            for i in range(1, 4):
+                (folder / f"c4-{i}.json").write_text(json.dumps(dict(wall_s=8, complete=True, requests=rows)))
+            first = protocol6.timeline(folder, result)[0]
+            self.assertEqual(first["first"], [5]*4)
+            self.assertEqual(first["visible"], [6]*4)
+            summary["streams"][0]["ttft_s"] = 1
+            with self.assertRaisesRegex(ValueError, "timing mismatch"):
+                protocol6.timeline(folder, result)
+
     def test_remote_telemetry_and_profile(self):
         from leaderboard import protocol6 as p6
         monitor = p6.Monitor("https://remote.example")

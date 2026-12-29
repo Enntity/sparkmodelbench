@@ -63,7 +63,7 @@ def main():
                             [v+"_"+field for v in ("default", "old", "new") for field in ("id", "score", "place")])
             for k in sorted(new, key=lambda k: (k[:2], new[k][2], k)):
                 writer.writerow([*k, *default[k], *old[k], *new[k]])
-    for seconds in (1, 2, 4):
+    for seconds in (1, 2, 4, 8):
         variants = {}
         for r in runs:
             score = adjusted(r, data["family_anchors"][r["model_family"]], {}, startup=seconds)

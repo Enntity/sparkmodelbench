@@ -2,9 +2,9 @@
 """Matched generation, disclosure and observational telemetry for Protocol 6."""
 import concurrent.futures
 import hashlib
+import http.client
 import json
 import math
-import http.client
 from pathlib import Path
 import re
 import subprocess
@@ -147,6 +147,8 @@ def validate(record, nonce, model):
                 body = dict(prompt, model=model)
                 if mode == "trace":
                     body.update(logprobs=True, top_logprobs=PLAN["top_logprobs"])
+                if not item.get("error") and not {"text", "finish", "reasoning"} <= item.keys():
+                    raise ValueError("missing generation response or error")
                 if item["request"] != digest(body) or not 0 <= item["start_s"] <= item["end_s"] < math.inf:
                     raise ValueError("invalid generation exchange")
     if list(rows):
@@ -294,44 +296,54 @@ def evidence(folder, raw, entry, result):
     generation = assess(folder, raw, entry, result)
     if generation:
         data["generation"] = generation
-    if version != 6:
-        return data
-    telemetry = result["telemetry"]
+    if version == 6:
+        data["telemetry"] = telemetry_summary(result["telemetry"])
+    has_events = all((folder / f"c4-{i}.json").exists() for i in range(1, 4))
+    if (version == 6 or has_events) and result["lanes"].get("c4") and not result["errors"].get("c4"):
+        data["timeline"] = timeline(folder, result)
+    return data
+
+
+def telemetry_summary(telemetry):
     samples = telemetry["samples"]
     if telemetry["scope"] not in ("runner", "remote") or (telemetry["scope"] == "remote" and samples):
         raise ValueError("invalid observation scope")
-    data["telemetry"] = dict(scope=telemetry["scope"], count=len(samples),
-                             devices=sorted({s["name"] for s in samples}),
-                             drivers=sorted({s["driver"] for s in samples}),
-                             peak_mhz=max((int(s["sm"]) for s in samples if s["sm"].isdigit()), default=None))
-    if result["lanes"].get("c4") and not result["errors"].get("c4"):
-        # Verify latency summaries against the event stream and expose the
-        # distinction between first reasoning, first visible text and stalls.
-        timeline = []
-        for i in range(1, 4):
-            raw_round = json.loads((folder / f"c4-{i}.json").read_text())
-            summary = result["lanes"]["c4"][str(i)]
-            rows = raw_round["requests"]
-            if (len(rows) != 4 or raw_round["wall_s"] != summary["wall_s"]
-                    or raw_round["complete"] != summary["complete"]):
-                raise ValueError("C4 round mismatch")
-            starts, visible_starts, tails = [], [], []
-            for j, (r, stream) in enumerate(zip(rows, summary["streams"], strict=True)):
-                times = [e["s"] for e in r["events"]]
-                visible = [e["s"] for e in r["events"] if e["visible"]]
-                gaps = [b - a for a, b in zip(visible, visible[1:])]
-                if (r["stream"] != j or times != sorted(times)
-                        or not j <= r["start_s"] <= r["end_s"]
-                        or (times and (times[0] < r["start_s"] or times[-1] > r["end_s"]))
-                        or stream["ttft_s"] != (times[0] - r["start_s"] if times else None)
-                        or stream["max_visible_gap_s"] != max(gaps, default=None)):
-                    raise ValueError("C4 timing mismatch")
-                starts.append(round(times[0], 3) if times else None)
-                visible_starts.append(round(visible[0], 3) if visible else None)
-                tails.append(round(max(gaps), 3) if gaps else None)
-            timeline.append(dict(first=starts, visible=visible_starts, gaps=tails))
-        data["timeline"] = timeline
-    return data
+    return dict(scope=telemetry["scope"], count=len(samples),
+                devices=sorted({s["name"] for s in samples}),
+                drivers=sorted({s["driver"] for s in samples}),
+                peak_mhz=max((int(s["sm"]) for s in samples if s["sm"].isdigit()), default=None))
+
+
+def timeline(folder, result):
+    # Verify latency summaries against the event stream and expose the
+    # distinction between first reasoning, first visible text and stalls.
+    timeline = []
+    for i in range(1, 4):
+        raw_round = json.loads((folder / f"c4-{i}.json").read_text())
+        summary = result["lanes"]["c4"][str(i)]
+        rows = raw_round["requests"]
+        if (len(rows) != 4 or raw_round["wall_s"] != summary["wall_s"]
+                or raw_round["complete"] != summary["complete"]):
+            raise ValueError("C4 round mismatch")
+        if (max(r["end_s"] for r in rows) - min(r["start_s"] for r in rows) != summary["wall_s"]
+                or all(r["complete"] for r in rows) != summary["complete"]):
+            raise ValueError("C4 wall or completion mismatch")
+        starts, visible_starts, tails = [], [], []
+        for j, (r, stream) in enumerate(zip(rows, summary["streams"], strict=True)):
+            times = [e["s"] for e in r["events"]]
+            visible = [e["s"] for e in r["events"] if e["visible"]]
+            gaps = [b - a for a, b in zip(visible, visible[1:])]
+            if (r["stream"] != j or times != sorted(times)
+                    or not j <= r["start_s"] <= r["end_s"]
+                    or (times and (times[0] < r["start_s"] or times[-1] > r["end_s"]))
+                    or stream["ttft_s"] != (times[0] - r["start_s"] if times else None)
+                    or stream["max_visible_gap_s"] != max(gaps, default=None)):
+                raise ValueError("C4 timing mismatch")
+            starts.append(round(times[0], 3) if times else None)
+            visible_starts.append(round(visible[0], 3) if visible else None)
+            tails.append(round(max(gaps), 3) if gaps else None)
+        timeline.append(dict(first=starts, visible=visible_starts, gaps=tails))
+    return timeline
 
 
 if __name__ == "__main__":

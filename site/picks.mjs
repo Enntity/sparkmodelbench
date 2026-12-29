@@ -178,7 +178,7 @@ export function loadBoard(data, preview = false) {
     const e = toEngine(run);
     if (!preview) return e;
     const score = data.sparkindex_24[run.id];
-    return { ...e, raw: e.index, deductions: score.deductions, index: score.total,
+    return { ...e, raw: e.index, preview: score, index: score.total,
       exact: score.total_exact, archived: !score.is_current_best };
   });
   const groups = new Map();

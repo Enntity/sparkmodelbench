@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=16";
+import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=17";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -18,6 +18,11 @@ export const COLUMNS = [
   { key: "c8_agg", part: "concurrency", award: "Fastest 8 at once", about: "Eight short requests together, combined", label: "8 at once", unit: "total tok/s", mark: true, bar: true, value: (e) => e.eight, show: (e) => one(e.eight) },
 ];
 const PARTS = [["quality", "Agent tasks", 25], ["fidelity", "Lookups and predictions", 20], ["c4", "Four long requests", 20], ["prefill", "Reading prompts", 15], ["decode", "Writing", 12], ["concurrency", "Many requests", 8]];
+export const PREVIEW_PARTS = [
+  ["quality", "Correct tasks and output gates", 25], ["lookup", "Long-context retrieval", 10],
+  ["prompt", "Prompt fidelity", 8], ["generation", "Decode fidelity", 12],
+  ["features", "Feature coverage", 15], ["speed", "Serving performance", 30],
+];
 const MEDALS = ["", "gold", "silver", "bronze"];
 
 const part = (n, of) => (of ? n / of : null);
@@ -156,7 +161,10 @@ export function latest(board, state) {
 }
 
 const versionsOf = (board, e) => [...board.byId.values()].filter((x) => x.familyKey === e.familyKey && x.model === e.model && x.tier === e.tier);
-const partsOf = (e) => PARTS.map(([key, label, max]) => ({ key, label, max, points: one(e.pillars[key]), share: e.pillars[key] / max }));
+const partsOf = (e) => (e.preview ? PREVIEW_PARTS : PARTS).map(([key, label, max]) => {
+  const value = (e.preview?.pillars ?? e.pillars)[key];
+  return { key, label, max, points: one(value), share: value / max };
+});
 
 // What opens under a row.
 export function details(board, e) {
