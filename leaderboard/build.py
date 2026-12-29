@@ -8,12 +8,13 @@ import math
 from pathlib import Path
 import re
 from statistics import median
+import subprocess
 import sys
 
 if __package__:
-    from . import build_access, capabilities, policy, decode5
+    from . import build_access, capabilities, policy, decode5, sparkindex24
 else:
-    import build_access, capabilities, policy, decode5
+    import build_access, capabilities, policy, decode5, sparkindex24
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORICAL = json.loads((ROOT / "leaderboard/pre5_results.json").read_text())
@@ -159,7 +160,7 @@ def task_references(runs):
     """One current measurement per package, split by model, tier and task."""
     samples = {}
     for run in runs:
-        if not run["is_current_best"]:
+        if not run.get("scoring_reference", run["is_current_best"]):
             continue
         group = (run["model_family"], run["tp_tier"])
         for task in run["metrics"]["quality"]["tasks"]:
@@ -373,7 +374,7 @@ def receipt_lines(entry_text, result_text):
     return lines  # Compact JSON can always link to the file itself.
 
 
-def load_and_validate_run(run_dir: Path):
+def load_and_validate_run(run_dir: Path, require_attempts=False):
     errors = []
     entry_path = run_dir / "entry.json"
     result_path = run_dir / "result.json"
@@ -688,7 +689,8 @@ def load_and_validate_run(run_dir: Path):
     }
 
     try:
-        support = capabilities.assess(run_dir, entry, result, result_bytes, build_info["build_access"] != "public", gates_passed)
+        support = capabilities.assess(run_dir, entry, result, result_bytes, build_info["build_access"] != "public",
+                                      gates_passed, require_attempts)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         return None, [f"{run_dir.name}: {exc}"]
     compiled = {
@@ -740,15 +742,58 @@ def load_and_validate_run(run_dir: Path):
     return compiled, errors
 
 
-def build(check_only=False):
+def rank_families(runs, registry, require_families=False):
+    """Apply board policy after scoring. Entry metadata cannot create a mode."""
+    packages = registry["packages"]
+    split = set(registry["precision_modes"])
+    if not split <= set(packages.values()) or not all(
+            isinstance(name, str) and name.strip() for name in packages.values()):
+        raise ValueError("Invalid engine family registry")
+    groups = {}
+    for run in runs:
+        package = run["package"]
+        if package not in packages and require_families:
+            raise ValueError(f"Missing maintainer family review for {package}")
+        family = packages.get(package, package)  # provisional in contributor previews
+        mode = "default"
+        if family in split:
+            mode = "unchanged" if run["badges"]["unchanged"] else "performance"
+        run.update(engine_family=family, ranking_mode=mode,
+                   scoring_reference=run["is_current_best"])
+        key = run["model_family"], run["tp_tier"], family, mode
+        groups.setdefault(key, []).append(run)
+    for peers in groups.values():
+        winner = max(peers, key=lambda r: (r["composite"]["total_exact"], r["date"], r["id"]))
+        for run in peers:
+            run.update(is_current_best=run is winner, history_count=len(peers) - 1,
+                       superseded_by=None if run is winner else winner["id"])
+
+
+def preview_24(runs, registry):
+    """Rerank copies only after all 2.3 references and scores are final."""
+    candidates = [dict(r, composite=sparkindex24.adjusted(r)) for r in runs]
+    rank_families(candidates, registry)
+    return {r["id"]: {**r["composite"], "is_current_best": r["is_current_best"]}
+            for r in candidates}
+
+
+def build(check_only=False, require_families=False, evidence_since=None):
     if not RUNS_DIR.is_dir():
         print(f"Error: {RUNS_DIR} does not exist", file=sys.stderr)
         return 1
 
+    # Only new measurements need probe attempts. Supplements to historical
+    # receipts and changes to the scoring code do not reset this boundary.
+    changed = set()
+    if evidence_since:
+        paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", evidence_since, "--", "leaderboard/runs/*/result.json"],
+            cwd=ROOT, text=True)
+        changed = {Path(path).parent.name for path in paths.split("\0") if path}
     all_errors = []
     runs = []
     for run_dir in sorted(p for p in RUNS_DIR.iterdir() if p.is_dir()):
-        compiled, errs = load_and_validate_run(run_dir)
+        compiled, errs = load_and_validate_run(run_dir, run_dir.name in changed)
         all_errors.extend(errs)
         if compiled:
             runs.append(compiled)
@@ -823,6 +868,14 @@ def build(check_only=False):
     for run in runs:
         badges = run["badges"] = policy.run_badges(run, run.pop("_prefill_gaps"))
         badges["unchanged"] = badges["native"]
+        badges["official"] = capabilities.official_weights(run)
+
+    registry = json.loads((ROOT / "leaderboard/engine_families.json").read_text())
+    try:
+        rank_families(runs, registry, require_families)
+    except ValueError as exc:
+        print(f"VALIDATION ERROR: {exc}", file=sys.stderr)
+        return 1
 
     runs.sort(key=lambda r: (not r["is_current_best"], -_exact_total(r), r["id"]))
 
@@ -862,6 +915,7 @@ def build(check_only=False):
         "model_families": families,
         "hardware_groups": hardware_groups,
         "runs": runs,
+        "sparkindex_24": preview_24(runs, registry),
     }
 
     reports = []
@@ -889,8 +943,13 @@ def build(check_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Validate only without writing output")
+    parser.add_argument("--require-families", action="store_true",
+                        help="Require maintainer family assignments for publication")
+    parser.add_argument("--evidence-since", metavar="REV",
+                        help="Require check attempts for measurements added or replaced since REV")
     args = parser.parse_args()
-    return build(check_only=args.check)
+    return build(check_only=args.check, require_families=args.require_families,
+                 evidence_since=args.evidence_since)
 
 
 if __name__ == "__main__":

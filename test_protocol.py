@@ -60,9 +60,25 @@ class ProtocolTest(unittest.TestCase):
             self.assertEqual(state()["status"], "unverified")
             with self.assertRaises(ValueError):
                 cap.assess(path.parent, dict(entry, capabilities={"text": "verified"}), result, raw, False, 0)
+            with self.assertRaisesRegex(ValueError, "record a probe"):
+                cap.assess(path.parent, entry, result, raw, False, 0, require_attempts=True)
             receipt = cap.capture(Client(), "endpoint", "fixture", raw, entry["build_revision"], [])
             path.write_text(json.dumps(receipt))
             self.assertEqual(state()["status"], "unverified")
+            cap.assess(path.parent, entry, result, raw, False, 0, require_attempts=True)
+            vision = receipt["checks"].pop("vision")
+            path.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, "vision"):
+                cap.assess(path.parent, entry, result, raw, False, 0, require_attempts=True)
+            limited = dict(entry, capabilities=dict(entry["capabilities"], vision="disabled"))
+            cap.assess(path.parent, limited, result, raw, False, 0, require_attempts=True)
+            receipt["checks"]["vision"] = [dict(vision[0], error="TimeoutError")]
+            del receipt["checks"]["vision"][0]["response"]
+            path.write_text(json.dumps(receipt))
+            inconclusive = cap.assess(path.parent, entry, result, raw, False, 0, require_attempts=True)
+            self.assertEqual(inconclusive["features"]["vision"], "reported")
+            receipt["checks"]["vision"] = vision
+            path.write_text(json.dumps(receipt))
             cap.REVIEWS["sample"] = cap.review_key(entry, profile, receipt)
             self.assertEqual(state()["status"], "complete")
             with self.assertRaises(ValueError):
@@ -554,6 +570,62 @@ class ProtocolTest(unittest.TestCase):
                 self.assertLessEqual(prev["id"], curr["id"])
 
 
+class SparkIndexPreviewTest(unittest.TestCase):
+    def test_deductions_and_context_boundaries(self):
+        from leaderboard.sparkindex24 import adjusted
+
+        def score(limit=1048576, native=1048576, **features):
+            return adjusted(dict(composite=dict(total=80, total_exact=80.0123),
+                                 context_limit=limit, capabilities=dict(context=native, features=features)))
+
+        for limit, native in [(None, 1048576), (0, 1048576), (262144, 0), (1048576, 262144)]:
+            self.assertEqual(score(limit, native, tools="reported", reasoning="unverified",
+                                   video="disabled")["deductions"], {})
+        self.assertEqual(score(524288)["total_exact"], 79.3456)
+        self.assertEqual(score(270336, vision="disabled")["total_exact"], 78.0419)
+        self.assertEqual(score(131072), score(65536))
+        self.assertEqual(score(131072, 2097152, vision="disabled", tools="unsupported",
+                               reasoning="limited")["total_exact"], 76.0123)
+        self.assertEqual(score(786432)["total_exact"], 79.7356)
+
+    def test_reselect_without_changing_references(self):
+        from leaderboard import build as lb
+        registry = {"packages": {"p": "engine"}, "precision_modes": []}
+        runs = [dict(id=name, package="p", model_family="M", tp_tier="tp1", date="2026-12-27",
+                     context_limit=limit, capabilities=dict(features={}, context=1048576),
+                     composite=dict(total=score, total_exact=score), is_current_best=name == "fast")
+                for name, limit, score in [("fast", 262144, 82), ("full", 1048576, 81)]]
+        lb.rank_families(runs, registry)
+        before = json.dumps(runs)
+        preview = lb.preview_24(runs, registry)
+        self.assertEqual(json.dumps(runs), before)
+        self.assertTrue(preview["full"]["is_current_best"])
+        self.assertFalse(preview["fast"]["is_current_best"])
+        self.assertEqual(preview["fast"]["total"], 80.7)
+
+
+class FamilyRankingTest(unittest.TestCase):
+    def test_reviewed_modes_and_new_aliases(self):
+        from leaderboard import build as lb
+        registry = {"packages": {"p": "e", "q": "e", "r": "e"}, "precision_modes": []}
+        def row(package, score, unchanged):
+            return dict(id=package, package=package, composite={"total_exact": score},
+                        date="2026-12-27", badges={"unchanged": unchanged},
+                        model_family="m", tp_tier="t", is_current_best=True,
+                        engine_family=package, ranking_mode=package)
+        runs = [row("p", 91, False), row("q", 90, False), row("r", 89, True)]
+        lb.rank_families(runs, registry, True)
+        self.assertEqual([r["is_current_best"] for r in runs], [True, False, False])
+        self.assertTrue(all(r["scoring_reference"] for r in runs))
+        self.assertEqual(runs[2]["superseded_by"], "p")
+        registry["precision_modes"].append("e")
+        runs = [row("p", 91, False), row("q", 90, False), row("r", 89, True)]
+        lb.rank_families(runs, registry, True)
+        self.assertEqual([r["is_current_best"] for r in runs], [True, False, True])
+        with self.assertRaisesRegex(ValueError, "Missing maintainer family"):
+            lb.rank_families([row("alias", 99, True)], registry, True)
+
+
 class PrecisionPolicyTest(unittest.TestCase):
     def test_precision_contradictions_need_evidence(self):
         from leaderboard import policy
@@ -912,6 +984,25 @@ class PrecisionPolicyTest(unittest.TestCase):
                      for f in Path(directory).iterdir()}
             with self.assertRaises(ValueError):
                 check({'tasks': tasks}, receipts=Path(directory))
+
+
+class OfficialWeightsTest(unittest.TestCase):
+    def test_official_weights_come_from_the_maker_and_run_unmodified(self):
+        sys.path.insert(0, str(Path(__file__).parent / "leaderboard"))
+        from capabilities import official_weights
+
+        def run(profile, model, target="reduced", native=True):
+            return dict(capabilities={"profile": profile}, appliance={"model": model},
+                        precision={"target": target}, badges={"native": native})
+
+        for want, *args in (
+                (True, "Qwen4-35B-A3B", "Qwen4-35B-A3B", "native"),
+                (True, "MiniCPM5-15B-A2.5B", "openbmb/MiniCPM5-15B-A2.5B-GGUF (Q4_K_M)"),
+                (False, "Qwen4-35B-A3B", "Qwen4-35B-A3B", "native", False),
+                (False, "Qwen3.8-27B", "nvidia/Qwen3.8-27B-NVFP4"),
+                (False, "Qwen3.8-27B", "Qwen-fans/Qwen3.8-27B-Q4"),
+                (False, "Nemotron Super VL", "local checkpoint", "native")):
+            self.assertIs(official_weights(run(*args)), want, args)
 
 
 class BuildIdentityTest(unittest.TestCase):

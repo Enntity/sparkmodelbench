@@ -74,18 +74,18 @@ The [interactive leaderboard](https://enntity.github.io/sparkmodelbench/) compar
 
 Submit a new `leaderboard/runs/<slug>/` directory with the unedited result bundle, [build identity](SUBMISSIONS.md#build-metadata-in-entryjson), [capability disclosures](SUBMISSIONS.md#feature-support) and [precision metadata](#submitting-and-reviewing-precision) in `entry.json`, then run the checks in the submission rules and open a pull request.
 
-SparkIndex places are set within each model family and hardware tier. Each package competes with its best run. Equal scores share a place, so a tie for second gives both runs second place and the next run ranks fourth.
+SparkIndex places are set within each model family and hardware tier. Each [engine family](SUBMISSIONS.md#engine-families-and-ranking) competes with its best eligible run. A reviewed family with distinct performance and unmodified modes may hold one place per mode, at most two. Equal scores share a place, so a tie for second gives both runs second place and the next run ranks fourth.
 
-**Leaderboard**, where the page opens, shows every engine, in one table per model and hardware tier. Choose a tier or model, sort by any column, search, or include older versions. None of these change a place, a medal or a badge. **Full features** ranks the best run of each package that demonstrates all capabilities of the original model. **Unchanged** independently ranks builds that serve the named checkpoint as published with a full-precision KV cache. A faster limited run cannot displace an eligible run in these categories. Neither changes the overall standings. Select a row for its score breakdown, setup, receipts and earlier versions. Links open the leaderboard by model, tier and run: `?model=Qwen3.8-Flash-Next`, `?tier=tp2-256gb`, `?run=<slug>`. A run link also opens archived runs. Links shared from earlier versions of the page still work.
+**Leaderboard**, where the page opens, starts with the latest results: every ranked engine, newest test date first, with its current place. Choose a model to see its leaderboard, one hardware tier at a time. Sort by any column, search, or show other runs. None of these change a place, a medal or a badge. The **Full features** badge marks builds that demonstrate all capabilities of the original model. **Official weights** is a category with its own places. It ranks builds that run the model maker’s own release unmodified with a full-precision KV cache, and a faster modified run cannot displace an eligible one. Where nobody has done that yet, it lists other quants run as published. Neither changes the overall standings. Select a row for its score breakdown, setup, receipts and other configurations. Links open the leaderboard by model, tier and run: `?model=Qwen3.8-Flash-Next`, `?tier=tp2-256gb`, `?run=<slug>`. A run link also opens archived runs. Links shared from earlier versions of the page still work.
 
 **Pick an engine** (`?view=pick`) asks how many Sparks you have, which model you want to run and what for, then names one engine. Choosing a use, such as writing code, ranks the same engines by that one measurement instead and says where the pick places overall. An engine whose code replies did not all finish, or whose cold read could not be verified, ranks after the others for that use.
 
-Gold, silver and bronze mark SparkIndex places 1, 2 and 3 in a table with at least two engines. Ties share a medal. Badges add no points and compare every ranked engine in the table, or every unchanged one in the Unchanged category:
+Gold, silver and bronze mark SparkIndex places 1, 2 and 3 in a table with at least two engines. Ties share a medal. Badges add no points and compare every ranked engine in the table, or every engine on official weights in that category:
 
 | Badge | Who gets it |
 |---|---|
 | **Fastest code**, **Fastest reader**, **Fastest 4 at once**, **Fastest 8 at once** | The best code decode speed, cold 32K prefill speed, staggered C4 time and eight-request throughput, where at least two engines have a sound result. Speeds measured on unfinished replies and cold reads that could not be verified win no badge. |
-| **Best unchanged** | The highest SparkIndex among qualifying Unchanged entries in a mixed table. |
+| **Best official** | The highest SparkIndex among engines on official weights in a mixed table. |
 | **Every task passed** | Any engine that passed every agent task. |
 
 A star marks a number that needs a footnote: regraded tasks, lookups or NLL that skipped a length, unfinished replies, or a cold read that could not be verified. Open the engine to read it. Engines made by Enntity, which runs this benchmark, say so.
@@ -96,19 +96,20 @@ The page replays two races from the receipts, one after the other. In the first,
 
 ## Serving precision
 
-Choose **All engines** for the full board, **Full features** (`?features=full`) for verified capability coverage or **Unchanged** (`?weights=unchanged`) for checkpoint fidelity and full-precision KV. The categories are independent. Open a row for feature details. **Features unverified** means evidence is missing. **Vision disabled** and **Context limited** describe the actual configuration. They do not change SparkIndex. See the [evidence rules](SUBMISSIONS.md#feature-support).
+Choose **All engines** for the full board or **Official weights** (`?weights=official`) for the model maker’s own release, unmodified, with full-precision KV. Older `?weights=unchanged` links open Official weights. The **Full features** badge marks verified capability coverage. The two are independent. Open a row for feature details. **Features unverified** means evidence is missing. **Vision disabled** and **Context limited** describe the actual configuration. They leave SparkIndex 2.3 unchanged and can reduce the optional 2.4 preview. See the [evidence rules](SUBMISSIONS.md#feature-support).
 
 | Label | What it tells you |
 |---|---|
-| **Original weights, unchanged** | The engine runs the model’s own release as published, with full-precision KV. Feature coverage is shown separately. |
-| **nvidia FP4-Local quant, unchanged** | The same, for a quant someone else published. The name comes from the checkpoint in the receipt. This says nothing about the quality of that quant or its answers. |
-| **Altered weights or math** | The engine converts the weights or uses reduced-precision math. |
+| **Official weights** | The engine runs the model maker’s own release as published, with full-precision KV. The maker’s own quants count. Feature coverage is shown separately. |
+| **NVIDIA FP4-Local quant** | The engine runs a quant from someone other than the model’s maker, as published, with full-precision KV. The name comes from the checkpoint in the receipt. This says nothing about the quality of that quant or its answers. |
+| **Unidentified checkpoint** | The engine runs its checkpoint unmodified, and we could not trace it to a public release. |
+| **Modified weights or math** | The engine converts the weights or uses reduced-precision math. |
 | **Compressed KV cache: FP8** | The engine keeps the weights as published and compresses the KV cache, here to FP8. |
 | **Weights not verified** | We could not confirm how the engine treats the checkpoint. |
 | **Predictions drift** | The largest increase in prompt NLL is above +0.015 nats per token. In the data this is `lossy`: yellow up to +0.050, red above it. |
 | **Incomplete** | A short or 32K NLL comparison, or at least one applicable cold prefill and replay test, could not be verified. The run's receipts show what is missing. |
 
-**Unchanged** is `badges.unchanged` in the data. It uses the precision check (`badges.native`) alone. **Full features** independently requires `capabilities.status` equal to `complete`. The precision baseline is the named checkpoint. The capability baseline is the original model, including any modalities omitted from a quant. The target is the model that chooses the final words. The KV cache is its working memory of earlier text. Serving a provider’s three-bit or FP4 model unchanged can qualify. A precision-changing overlay, a local conversion, extra approximations in reading, verification or generation, or a reduced target cache such as FP8 rules it out. Reversible packing and a draft fully checked by the unchanged target preserve eligibility. Missing evidence never earns this label.
+**Official weights** is `badges.official` in the data. It requires the precision check (`badges.native`, also published as `badges.unchanged`) and a checkpoint from the model’s maker, the publisher of the release named in the [capability profiles](leaderboard/capability_profiles.json). **Full features** independently requires `capabilities.status` equal to `complete`. The precision baseline is the named checkpoint. The capability baseline is the original model, including any modalities omitted from a quant. The target is the model that chooses the final words. The KV cache is its working memory of earlier text. Serving the maker’s own three-bit or FP4 model unmodified can qualify. Serving anyone else’s quant cannot. A precision-changing overlay, a local conversion, extra approximations in reading, verification or generation, or a reduced target cache such as FP8 rules it out. Reversible packing and a draft fully checked by the unchanged target preserve eligibility. Missing evidence never earns this label.
 
 **Predictions drift** means the server predicted a fixed text less well than the [historical reference](leaderboard/nll_references.json) by more than the scoring tolerance. Compare the short and 32K results to their own references. Use the largest available signed difference, with the published four-decimal inputs. At +0.015 there is no warning. At +0.050 the warning is yellow. A lower NLL never triggers a warning or cancels an increase on the other test. An incomplete run can still show a warning for a measured result. A model served exactly as shipped can be unchanged and still drift. The test cannot isolate the cause, guarantee answer quality or verify every generation shortcut. Some references include the run itself. The reference list records where each value came from.
 
@@ -148,13 +149,29 @@ Schema 8 exposes `badges.native`, `badges.lossy` (yellow, red or null) and `badg
 
 ## Reading quality and prompt NLL
 
+### SparkIndex 2.4 preview
+
+[Preview 2.4](https://enntity.github.io/sparkmodelbench/?score=2.4) or select **2.4 preview** on the leaderboard. SparkIndex 2.3 remains the default. Shared links preserve the version. Open a row to see the raw score, itemized deductions, capability evidence and adjusted score.
+
+The compiler first completes 2.3 with its usual references. For each run it then subtracts up to four points from the published 2.3 `total_exact`. The deductions reflect the configuration that actually ran.
+
+- A confirmed restriction on vision, tools or reasoning costs ⅔ point per applicable feature. Two restrictions equal one of the 12 task checks worth 16 points together.
+- For known positive native and configured context windows, subtract `(2/3) × clamp(log2(native / max(limit, 131072)), 0, 3)`. A 1M model served at 256K loses 1⅓ points. The 128K floor limits overlap with scored retrieval and prefill depths.
+- Missing evidence, inconclusive checks, clocks and telemetry cost zero. Prediction drift is already reflected in NLL.
+
+Scores stop at zero. The compiler uses unrounded deductions, publishes four decimal places for ranking and one for display, and applies the same family selection and tie rules separately to each version. The six bars still show the raw pillars. The optional `sparkindex_24` map in the leaderboard JSON is keyed by run ID. All default scores and references stay in their existing fields.
+
+Thanks to [bertholomus for the reproduction work and scoring design in #242](https://github.com/Enntity/sparkmodelbench/pull/242). See the [maintainer decision and backtest](https://github.com/Enntity/sparkmodelbench/pull/242#issuecomment-8169528658).
+
+### SparkIndex 2.3
+
 **SparkIndex 2.3** assigns 16 points to correct work and 4 to timely completion. The 5 decode gate points and all other scoring components stay unchanged. The same formula applies to current and historical runs.
 
 **Task timing.** Each of the 12 RigMark Quality tasks awards `16/12` points for passing its work checks, even if the conversation times out. A passing task that finishes with a valid positive wall time also earns `(4/12) × min(1, median seconds / run seconds)`. Wall time includes grading. Failures, unfinished conversations and missing timings earn zero speed points. Missing tasks earn no points. A fast failure cannot improve the score.
 
 For each task we take the median of successful finishers within the same model family and hardware tier. A sole successful finisher gets full speed credit. A run taking twice the median earns half speed credit. We pool clock settings and reasoning efforts. Each package contributes at most one run.
 
-The builder first selects one run per package with full speed credit for each timed pass. It uses those task medians to select the best runs again, then recalculates the published medians and serving references from the selected runs. Archived runs use the same references without contributing to them. If no current run finished a task successfully, a timed pass in history gets full speed credit.
+The builder first selects one run per package with full speed credit for each timed pass. It uses those task medians to select the best runs again, then recalculates the published medians and serving references from the selected runs. The scoring cohort is recorded in `scoring_reference`. Family grouping happens after scoring so a run can contribute to the reference even when another configuration represents its family. The board uses `is_current_best` for places. If no current run finished a task successfully, a timed pass in history gets full speed credit.
 
 **Other scoring rules.** Prefix replay scales continuously on a log scale from `0/6` at `1.0×` speedup up to full `6/6` at `min(30×, cold_ttft / 0.25s)` so fast cold-prefill engines do not hit a cliff just above `0.25s`, and equal one-decimal display scores break table/chart ordering ties by unrounded `total_exact` rather than run ID (while still sharing their place). Serving precision never selects a scoring reference, determines C4 behavior or adds a penalty. If the runner reports a C4 transport error, the original receipt retains the failure. The failed requests earn no C4 points and cannot set the speed reference.
 

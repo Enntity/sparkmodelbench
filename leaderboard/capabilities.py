@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Non-scoring capability checks. Keep submission claims separate from reviewed receipts."""
+"""Capability evidence checks. Keep submission claims separate from reviewed receipts."""
 import base64
 import hashlib
 import json
@@ -28,6 +28,13 @@ def profile_name(entry, result):
     if family == "Ling-3.2-air" and "lingsante" in result["appliance"]["model"].lower():
         return "LingSante-3.1-air-VL"
     return family
+
+
+def official_weights(run):
+    """The model maker's own release, run unmodified. Somebody else's quant is not official, however good."""
+    maker = re.match(r"https://huggingface\.co/([^/]+/)", PROFILES[run["capabilities"]["profile"]]["source"])
+    return bool(maker) and run["badges"]["native"] and (
+        run["precision"]["target"] == "native" or run["appliance"]["model"].startswith(maker[1]))
 
 
 def image_url(color):
@@ -189,7 +196,31 @@ def prior_tools(folder, result):
     return False
 
 
-def assess(folder, entry, result, raw, historical, gates):
+def attempted(feature, receipt, model, context):
+    """An inconclusive exchange counts as an attempt, never as verification."""
+    if receipt.get("supplement", {}).get(feature):
+        return True
+    calls = receipt["checks"].get(feature)
+    if not isinstance(calls, list) or not calls or not isinstance(calls[0], dict):
+        return False
+    first = calls[0]
+    if "response" not in first and not first.get("error"):
+        return False
+
+    class FirstRequest(Exception):
+        pass
+
+    def capture_first(path, request):
+        raise FirstRequest(path, request)
+
+    try:
+        probe(feature, model, receipt["nonce"], context, capture_first)
+    except FirstRequest as expected:
+        return expected.args == (first.get("path"), first.get("request"))
+    return False
+
+
+def assess(folder, entry, result, raw, historical, gates, require_attempts=False):
     name = profile_name(entry, result)
     profile = PROFILES.get(name)
     if not profile:
@@ -213,6 +244,7 @@ def assess(folder, entry, result, raw, historical, gates):
     if context and limit and int(limit) < context and states["context"] not in LIMITS:
         states["context"] = "limited"
     path = folder / "capabilities.json"
+    receipt = None
     if path.exists():
         receipt = read_receipt(folder, required)
         revision = receipt.get("build_revision")
@@ -238,6 +270,14 @@ def assess(folder, entry, result, raw, historical, gates):
                 states[feature] = "verified" if approved else "reported"
     elif entry["id"] in REVIEWS or (folder / "capability_supplement.json").exists():
         raise ValueError("missing reviewed capabilities.json")
+    if require_attempts:
+        if context and (type(limit) is not int or limit <= 0):
+            raise ValueError("record the positive integer context_limit used for this measurement")
+        missing = sorted(k for k in required & {"vision", "reasoning", "tools", "context"}
+                         if states[k] not in LIMITS and not (
+                             receipt and attempted(k, receipt, result["model"], context)))
+        if missing:
+            raise ValueError(f"record a probe or disclose a restriction for {', '.join(missing)}. See SUBMISSIONS.md")
     complete = bool(path.exists() and REVIEWS.get(entry["id"]) and context and limit
                     and int(limit) >= context and set(states.values()) == {"verified"})
     status = "complete" if complete else "limited" if LIMITS.intersection(states.values()) else "unverified"

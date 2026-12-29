@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=10";
-import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=9";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=16";
+import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=16";
 import { panel, report } from "./preview.mjs?v=2";
-import { drawWall } from "./wall.mjs?v=7";
+import { drawWall } from "./wall.mjs?v=11";
 
-const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
+const ROW_LIMIT = 8, FEED = 15, MODEL_TABS = 6, TICKS = 72;
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
-let board, state, now;
+let board, state, now, stableBoard, previewBoard;
+const writeLink = (options) => scoreLink(pickLink(options), board === previewBoard);
+const writeBoard = (options) => scoreLink(boardLink(options), board === previewBoard);
 let reports = [];
 let showAll = false, onBoard = false;
-const expanded = new Set(); // tables showing every row
+let shown = FEED; // entries in the feed
 const last = { toBoard: "?", toPick: "?view=pick" }; // so switching views returns to where you were
 
 /* The question */
 
-// The three in the question, and the two engine names in the race.
+// The four in the question, and the two engine names in the race.
 const picks = () => [...document.querySelectorAll("[data-menu]")];
 const opened = () => picks().find((p) => p.getAttribute("aria-expanded") === "true");
 
@@ -217,28 +219,62 @@ const icon = (name) => `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
 const chip = (kind, picture, label, about = "", part = "") => `<b class="chip ${kind}" title="${esc(about)}"${part && ` style="--part: var(--${part})"`}>${icon(picture)}${esc(label)}</b>`;
 const partsBar = (parts) => `<i class="parts" title="${parts.map((p) => `${p.label} ${p.points} of ${p.max}`).join("\n")}">${parts.map((p) => `<i style="width: ${p.share * p.max}%; --part: var(--${p.key})"></i>`).join("")}</i>`;
 
-function drawTable({ model, tier, state: own, rows }, alone) {
-  const key = `${model}/${tier}`, sort = COLUMNS.find((c) => c.key === state.sort) || COLUMNS[0];
-  if (rows.findIndex((r) => r.engine.id === state.run) >= TABLE_LIMIT) expanded.add(key);
-  const every = alone || expanded.has(key), id = esc(key);
+const medalOr = (medal, place) => (medal ? `<span class="medal" title="${medal[0].toUpperCase() + medal.slice(1)} medal">${icon("medal")}${place}</span>` : place);
+const chips = ({ engine: e, awards, warnings }) => `<span class="chips">${[
+  ...awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)),
+  e.ours && '<b class="chip">Made by Enntity</b>', e.weights.official && !state.official && chip("", "check", e.weights.label, e.weights.says), e.weights.published && `<b class="chip" title="${esc(e.weights.says)}">${esc(e.weights.label)}</b>`, e.support.complete && chip("", "check", e.support.summary),
+  ...[e.unavailable, ...(e.support.limited ? e.support.summary.split(" · ") : []), ...warnings].filter(Boolean).map((w) => chip("warn", "alert", w)),
+].filter(Boolean).join("")}</span>`;
+const units = (tier) => `<span class="units">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}</span>`;
+const plural = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+function drawTable({ rows }) {
+  const sort = COLUMNS.find((c) => c.key === state.sort) || COLUMNS[0];
   const head = (name, label, unit = "", about = "", part = "") => {
     const on = state.sort === name, down = on && (COLUMNS.find((c) => c.key === name)?.lower || name === "engine") === state.reverse;
-    return `<th scope="col"${part && ` style="--part: var(--${part})"`}${on ? ` aria-sort="${down ? "descending" : "ascending"}"` : ""}><button type="button" title="${about}" data-key="${id} ${name}" data-go="${esc(writeBoard({ ...state, sort: name, reverse: on && !state.reverse }))}">${label}<small>${unit}</small></button></th>`;
+    return `<th scope="col"${part && ` style="--part: var(--${part})"`}${on ? ` aria-sort="${down ? "descending" : "ascending"}"` : ""}><button type="button" title="${about}" data-key="sort ${name}" data-go="${esc(writeBoard({ ...state, sort: name, reverse: on && !state.reverse }))}">${label}<small>${unit}</small></button></th>`;
   };
-  const body = (every ? rows : rows.slice(0, TABLE_LIMIT)).map(({ engine: e, place, overall, medal, note, awards, warnings, parts, cells }) => {
-    const open = e.id === state.run;
-    return `<tr class="row ${medal}${open ? " opened" : ""}"><td class="place">${medal ? `<span class="medal" title="${medal[0].toUpperCase() + medal.slice(1)} medal">${icon("medal")}${place}</span>` : place}</td>
-      <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name).replaceAll("/", "/<wbr>")}</strong>${note && ` <small>${esc(note)}</small>`}${buildLabel(e)}
-        <span class="chips">${e.ours ? '<b class="chip">Made by Enntity</b>' : ""}${awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)).join("")}${e.weights.unchanged ? chip("", "check", e.weights.label) : ""}<small>${esc([e.weights.unchanged ? "" : e.weights.label, e.clock, overall].filter(Boolean).join(" · "))}</small>${warnings.map((w) => chip("warn", "alert", w)).join("")}</span></button></th>
+  const body = rows.map((row) => {
+    const { engine: e, place, overall, medal, note, parts, cells } = row, open = e.id === state.run;
+    const about = [note, e.alternatives && !e.archived ? plural(e.alternatives, "other run") : "", e.weights.official || e.weights.published ? "" : e.weights.label, e.clock, overall, e.base && `based on ${e.base}`, e.support.complete || e.support.limited ? "" : e.support.summary].filter(Boolean).join(" · ");
+    return `<tr class="row ${medal}${open ? " opened" : ""}"><td class="place">${medalOr(medal, place)}</td>
+      <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name).replaceAll("/", "/<wbr>")}</strong><small>${esc(about)}</small>${chips(row)}</button></th>
       ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${c.star ? ` title="${esc(c.star)}"` : ""}${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
   }).join("");
-  return `<section>
-    <div class="list-head"><h2><a data-key="${id}" href="${esc(writeBoard(own))}">${esc(model)}</a></h2><span class="quiet">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}${state.unchanged ? ", unchanged engines" : ""}</span>
-      <a href="${esc(writeLink({ model, tier, use: "everything", unchanged: state.unchanged, full: state.full }))}">Compare and race</a></div>
-    <table class="board"><thead><tr><th scope="col">Place</th>${head("engine", "Engine")}${COLUMNS.map((c) => head(c.key, c.label, c.unit, c.about, c.part)).join("")}</tr></thead><tbody>${body}</tbody></table>
-    ${alone || rows.length <= TABLE_LIMIT ? "" : `<button type="button" class="secondary" data-key="${id} more" data-more="${id}" aria-expanded="${every}">${every ? `Show ${TABLE_LIMIT}` : `Show all ${rows.length}`}</button>`}
-    ${/\*<\/b>/.test(body) ? '<p class="quiet legend">* Open the engine for the footnote.</p>' : ""}
-  </section>`;
+  return `<table class="board"><thead><tr><th scope="col">Place</th>${head("engine", "Engine")}${COLUMNS.map((c) => head(c.key, c.label, c.unit, c.about, c.part)).join("")}</tr></thead><tbody>${body}</tbody></table>
+    ${/\*<\/b>/.test(body) ? '<p class="quiet legend">* Open the engine for the footnote.</p>' : ""}`;
+}
+
+const dayName = (date) => new Date(date).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
+
+const drawEntry = (row, title) => `
+    <li><a class="entry ${row.medal}" href="${esc(writeBoard(row.state))}"><span class="place">${medalOr(row.medal, row.place)}</span>
+      <strong>${esc(row.engine.name)}</strong>
+      ${title}
+      ${chips(row)}
+      <span class="index"><b>${COLUMNS[0].show(row.engine)}</b>${partsBar(row.parts)}</span></a></li>`;
+
+function drawFeed(entries) {
+  const some = entries.slice(0, shown), days = [...new Set(some.map((e) => e.engine.date))];
+  return days.map((day) => `<h2>${dayName(day)}</h2><ul class="feed">${some.filter((e) => e.engine.date === day).map((row) => drawEntry(row,
+    `<span class="where">${esc(row.model)}<small>${units(row.tier)} · ${row.of > 1 ? `#${row.place} of ${row.of}` : "only entry"} · ${row.update ? "updated" : "new"}</small></span>`)).join("")}</ul>`).join("")
+    + (entries.length > shown ? '<button type="button" class="secondary" data-more>Show older results</button>' : "");
+}
+
+// A board nobody has run on official weights yet still answers: here is whose quant comes closest, and where it places overall.
+const drawClosest = (rows, tier) => `<p class="alert">${icon("alert")}No engine runs the official weights on ${sparks(tier)} yet.</p>${rows.length ? `
+    <h2>Closest: other quants, run as published</h2><ul class="feed">${rows.map((row) => drawEntry(row,
+    `<span class="where"><small>${row.place === "–" ? "Not ranked. This engine places with a higher-scoring run" : `#${row.place} of ${row.of} among all engines`}</small></span>`)).join("")}</ul>` : ""}`;
+
+function adjustment(e) {
+  if (!e.deductions) return "";
+  const lines = Object.entries(e.deductions).map(([feature, cost]) => {
+    const reason = e.support.descriptions[feature];
+    const label = feature === "context" ? `${e.context.toLocaleString("en-US")} tokens · ${reason}` : reason;
+    return `<span>−${cost.toFixed(2)} ${esc(label)}</span>`;
+  });
+  return `<p class="adjustment"><strong>2.3 raw ${e.raw.toFixed(1)} → 2.4 preview ${e.index.toFixed(1)}</strong>
+    ${lines.join("") || " · No deductions"}</p>`;
 }
 
 function drawDetails(e, cells) {
@@ -247,40 +283,52 @@ function drawDetails(e, cells) {
     <dl class="figures">${COLUMNS.map((c, i) => `<div><dt>${c.label} <small>${c.unit}</small></dt><dd${cells[i].best ? ' class="best"' : ""}>${cells[i].text}</dd></div>`).join("")}</dl>
     <dl class="points">${d.points.map((p) => `<div style="--share: ${p.share * 100}%; --part: var(--${p.key})"><dt>${p.label} <small>of ${p.max}</small></dt><dd>${p.points}</dd></div>`).join("")}</dl>
     <div>
+      ${adjustment(e)}
       ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
-      <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
+      <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a><button type="button" class="link" data-copy="${esc(writeBoard(state))}">Copy link</button>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
       ${reports.filter(r => r.run === e.id).map(report).join("")}
       <details><summary>Feature support</summary>
         ${e.support.details.map((line) => `<p>${esc(line)}</p>`).join("")}
         <p>Only features required by this model are listed. Unverified means we lack evidence.</p>
       </details>
       <details><summary>Notes from the run</summary>${d.notes.map((n) => `<p>${esc(n)}</p>`).join("")}</details>
-      ${d.versions.length ? `<h3>Versions tested</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, unchanged: false, full: false, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked overall" : ""}</span></li>`).join("")}</ul>` : ""}
+      ${d.versions.length ? `<h3>Configurations and versions</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, q: "", official: false, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked overall" : ""}</span></li>`).join("")}</ul>` : ""}
     </div></div></td></tr>`;
 }
 
 function drawBoard() {
-  const { tiers, models, older, sections } = boardView(board, state);
-  const tab = (t) => `<a data-key="${esc(t.label)}" href="${esc(writeBoard(t.state))}"${t.current ? ' aria-current="true"' : ""}>${esc(t.label)} <small>${t.count}</small></a>`;
-  const toggle = (label, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label}</button>`;
+  const { tiers, models, older, counts, closest, sections: [section] } = boardView(board, state), { model, tier, official, q } = state;
+  const tab = (t, count = "") => `<a data-key="${esc(t.label)}" href="${esc(writeBoard(t.state))}"${t.current ? ' aria-current="true"' : ""}>${esc(t.label)}${count}</a>`;
+  const toggle = (label, count, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label} <small>${count}</small></button>`;
   const option = (label, to, current) => `<option value="${esc(writeBoard(to))}"${current ? " selected" : ""}>${esc(label)}</option>`;
-  const n = sections.reduce((sum, s) => sum + s.rows.length, 0);
-  const description = state.unchanged ? "Checkpoint as published with full-precision KV. Features may vary."
-    : state.full ? "Every feature of the original model verified." : "Ranked within each model.";
-  $("found").textContent = `${n} ${n === 1 ? "engine" : "engines"} · ${description}`;
-  const filter = (unchanged, full) => ({ ...state, unchanged, full, run: null, older: false });
-  $("category").innerHTML = toggle("All engines", !state.unchanged && !state.full, filter(false, false))
-    + toggle("Full features", state.full, filter(false, true)) + toggle("Unchanged", state.unchanged, filter(true, false));
-  if (document.activeElement !== $("search")) $("search").value = state.q;
-  $("tiers").innerHTML = tiers.map(tab).join("");
-  $("models").innerHTML = models.map(tab).join("");
-  $("modelSelect").innerHTML = models.map((m) => option(`${m.label} (${m.count})`, m.state, m.current)).join("");
-  $("sortSelect").innerHTML = COLUMNS.map((c) => option(c.label, { ...state, sort: c.key, reverse: false }, c.key === state.sort)).join("");
-  $("toggles").innerHTML = older.count ? toggle(`Older versions (${older.count})`, state.older, older.state) : "";
-  $("tables").innerHTML = sections.map((s) => drawTable(s, sections.length === 1)).join("")
-    || `<section><p>${(state.unchanged || state.full) && !state.q ? "No builds verified in this category yet." : "Nothing matches."} <a href="${esc(writeBoard({ ...state, q: "", unchanged: false, full: false, run: null }))}">Show all engines</a></p></section>`;
-  document.title = `${state.model || "Leaderboard"} · SparkModelBench`;
+  const home = { label: "Latest", current: !model, state: readBoard("", board) }, rest = models.slice(MODEL_TABS), other = rest.find((m) => m.current);
+  $("models").innerHTML = [home, ...models.slice(0, MODEL_TABS)].map((t) => tab(t)).join("")
+    + (rest.length ? `<details><summary${other ? ' aria-current="true"' : ""}>${esc(other?.label || "More")}</summary><div>${rest.map((t) => tab(t)).join("")}</div></details>` : "");
+  $("modelSelect").innerHTML = [{ ...home, label: model ? "Latest results" : "Choose a model" }, ...models].map((m) => option(m.label, m.state, m.current)).join("");
+  $("tiers").innerHTML = tiers.map((t) => tab(t, ` <small>${t.count}</small>`)).join("");
+  const only = (official) => ({ ...state, official, run: null, older: false });
+  $("category").innerHTML = counts ? toggle("All engines", counts.all, !official, only(false)) + toggle("Official weights", counts.official, official, only(true)) : "";
+  $("sortSelect").innerHTML = COLUMNS.map((c) => option(`Sort by ${c.label}`, { ...state, sort: c.key, reverse: false }, c.key === state.sort)).join("");
+  for (const id of ["tiers", "category", "race", "copyBoard", "sortSelect"]) $(id).hidden = !model;
+  $("copyBoard").dataset.copy = writeBoard({ ...state, run: null });
+  if (document.activeElement !== $("search")) $("search").value = q;
+
+  const category = official ? "official weights" : "";
+  const everything = `<a href="${esc(writeBoard({ ...state, q: "", official: false, run: null }))}">Show all engines</a>`;
+  const nothing = `${counts?.official === 0 && official && !q ? drawClosest(closest, tier) : "<p>Nothing matches.</p>"}<p>${everything}</p>`;
+  $("title").textContent = model || "Latest results";
+  document.title = `${model || "Latest results"} · SparkModelBench`;
+  if (model) {
+    $("found").innerHTML = [units(tier), section && plural(section.rows.length, "engine")].filter(Boolean).join(" · ");
+    $("race").href = writeLink({ model, tier, use: "everything", official: official && counts.official > 0 });
+    $("tables").innerHTML = (section ? drawTable(section) : nothing)
+      + (older.count ? `<button type="button" class="secondary" data-key="older" data-go="${esc(writeBoard(older.state))}">${state.older ? "Hide" : "Show"} ${plural(older.count, "other run")}</button>` : "");
+  } else {
+    const entries = latest(board, state), narrowed = q || tier || category;
+    $("found").innerHTML = [plural(entries.length, "engine"), narrowed ? tier && units(tier) : plural(models.length, "model"), category, "newest test first"].filter(Boolean).join(" · ") + (narrowed ? ` <a href="${esc(writeBoard(home.state))}">Show everything</a>` : "");
+    $("tables").innerHTML = entries.length ? drawFeed(entries) : nothing;
+  }
 }
 
 // Redrawing replaces every control. This keeps the one just used focused, and in the same place on screen.
@@ -304,7 +352,7 @@ function drawRanking() {
   const role = (e) => (e === now.top ? (solo ? "Only entry" : "Top pick") : e === now.left || e === now.rival ? "Racing" : "Race it");
   $("ranking").innerHTML = `<thead><tr>${["Place", "Engine", now.head].map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => {
     const cell = `<td><div class="score"><b>${esc(r.value)}</b><span class="bar"><i style="width:${r.share * 100}%"></i></span><span class="quiet">${role(r.engine)}</span></div></td>`;
-    const setup = `<small><b${r.engine.weights.unchanged ? ' class="unchanged"' : ""}>${esc(r.engine.weights.label)}</b> ${esc([r.badges, r.engine.setup].filter(Boolean).join(". "))}</small>`;
+    const setup = `<small><b${r.engine.weights.official ? ' class="official"' : ""}>${esc(r.engine.weights.label)}</b> ${esc([r.badges, r.engine.setup].filter(Boolean).join(". "))}</small>`;
     return `<tr${r.engine === now.top ? ' class="top"' : ""}><td class="place">${r.place}</td><th scope="row">${button(r, setup)}</th>${cell}</tr>`;
   }).join("")}</tbody>`;
   $("full").href = writeBoard({ ...state, sort: "composite", run: null });
@@ -321,7 +369,7 @@ function drawPick() {
     return;
   }
   const { top, left, rival } = now;
-  const labels = { sparks: sparks(state.tier), model: state.model, use: USES[state.use].label };
+  const labels = { sparks: sparks(state.tier), model: state.model, weights: state.official ? "official weights" : "any weights", use: USES[state.use].label };
   for (const p of document.querySelectorAll(".question .pick")) p.textContent = labels[p.dataset.menu];
   $("answer").textContent = !top.source ? `Top result · ${top.name}` : `Run ${top.name}.`;
   $("build").innerHTML = buildLabel(top);
@@ -329,11 +377,12 @@ function drawPick() {
   $("weights").textContent = `${now.weights.says} ${now.weights.offer}`;
   $("swap").textContent = now.weights.action;
   $("swap").hidden = !now.weights.next;
-  $("cautions").innerHTML = now.cautions.map((c) => `<p>${esc(c)}</p>`).join("");
+  $("cautions").innerHTML = adjustment(top) + now.cautions.map((c) => `<p>${esc(c)}</p>`).join("");
   $("get").hidden = !top.source;
   if (top.source) $("get").href = top.source;
   else $("get").removeAttribute("href");
   $("receipts").href = top.receipts;
+  $("copy").dataset.copy = writeLink(state);
   $("setup").textContent = top.setup;
   $("dial").innerHTML = `${Array.from({ length: TICKS }, (_, i) => `<i style="rotate: ${(i * 360) / TICKS}deg"${i / TICKS < top.index / 100 ? ' class="on"' : ""}></i>`).join("")}<p><b>${top.index.toFixed(1)}</b>SparkIndex</p>`;
   $("facts").innerHTML = now.facts.map((f) => {
@@ -354,19 +403,33 @@ function drawPick() {
 
 // The address holds all the state, so every view can be shared and Back always works.
 function go(link) {
-  const was = onBoard;
+  const page = () => [onBoard, state.model, state.tier].join(), was = page();
   history.pushState(null, "", link);
   follow();
-  if (onBoard !== was) scrollTo(0, 0);
+  if (page() !== was) showOpened() || scrollTo(0, 0);
+}
+
+function showOpened() {
+  const row = document.querySelector("#board:not([hidden]) .opened");
+  row?.scrollIntoView({ block: "center" });
+  return Boolean(row);
 }
 
 function follow() {
   closeMenu();
+  const preview = Boolean(previewBoard) && new URLSearchParams(location.search).get("score") === "2.4";
+  board = preview ? previewBoard : stableBoard;
+  $("scoreNote").hidden = !preview;
+  for (const id of ["stableScore", "previewScore"]) {
+    const next = id === "previewScore";
+    $(id).href = scoreLink(location.search, next);
+    $(id).ariaCurrent = next === preview ? "page" : null;
+  }
   onBoard = opensBoard(location.search);
   state = (onBoard ? readBoard : readLink)(location.search, board);
   last[onBoard ? "toBoard" : "toPick"] = onBoard ? writeBoard(state) : writeLink(state);
   for (const id in last) {
-    $(id).href = last[id];
+    $(id).href = scoreLink(last[id], preview);
     $(id).ariaCurrent = (id === "toBoard") === onBoard ? "page" : null;
   }
   $("board").hidden = !onBoard;
@@ -379,6 +442,7 @@ function listen() {
     const pick = e.target.closest("[data-menu]");
     if (pick && pick !== opened()) openMenu(pick);
     else if (pick || !e.target.closest("#menu")) closeMenu();
+    if (!e.target.closest("#models details")) document.querySelector("#models details")?.removeAttribute("open");
 
     // Links and buttons that lead to another view of the page. Opening one in a new tab is left to the browser.
     const to = e.target.closest("a, button") || e.target.closest(".row")?.querySelector("button"), link = to?.dataset.go || to?.getAttribute("href");
@@ -392,10 +456,11 @@ function listen() {
   });
   for (const id of ["modelSelect", "sortSelect"]) $(id).addEventListener("change", (e) => go(e.target.value));
   $("tables").addEventListener("click", (e) => {
-    const more = e.target.closest("[data-more]"), key = more?.dataset.more;
-    if (!key) return;
-    if (!expanded.delete(key)) expanded.add(key);
-    hold(more, !e.detail, drawBoard);
+    if (!e.target.closest("[data-more]")) return;
+    const next = document.querySelectorAll(".entry").length;
+    shown += 2 * FEED;
+    drawBoard();
+    document.querySelectorAll(".entry")[next].focus({ preventScroll: true, focusVisible: !e.detail });
   });
   $("main").addEventListener("keydown", menuKeys);
   $("main").addEventListener("focusout", (e) => { if (e.relatedTarget && !e.relatedTarget.closest("[data-menu], #menu")) closeMenu(); });
@@ -416,12 +481,14 @@ function listen() {
     if (id !== now.left.id) go(writeLink({ ...state, run: id }));
     $("compare").scrollIntoView({ behavior: still.matches ? "auto" : "smooth" });
   });
-  $("copy").addEventListener("click", async () => {
-    const url = new URL(writeLink(state), location.href).href;
+  document.addEventListener("click", async (e) => {
+    const button = e.target.closest("[data-copy]");
+    if (!button) return;
+    const url = new URL(button.dataset.copy, location.href).href;
     try {
       await navigator.clipboard.writeText(url);
-      $("copy").textContent = "Copied";
-      setTimeout(() => { $("copy").textContent = "Copy link"; }, 1600);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy link"; }, 1600);
     } catch (_) {
       prompt("Copy this link:", url);
     }
@@ -437,22 +504,26 @@ $("theme").addEventListener("click", () => {
 });
 
 try {
-  const response = await fetch("data/leaderboard.json?v=11", { cache: "no-cache" });
+  const response = await fetch("data/leaderboard.json?v=13", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const data = await response.json();
-  board = loadBoard(data);
+  stableBoard = loadBoard(data);
+  if (data.sparkindex_24) {
+    previewBoard = loadBoard(data, true);
+    $("scoreVersion").hidden = false;
+  }
   reports = data.previews || [];
   if (reports.length) {
     $("preview").innerHTML = panel(reports);
     $("preview").hidden = false;
     $("preview").open = location.hash === "#preview";
   }
-  $("updated").textContent = `Results through ${new Date(board.updated).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}.`;
+  $("updated").textContent = `Results through ${new Date(stableBoard.updated).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}.`;
   listen();
   $("main").hidden = false;
   $("status").hidden = true;
   follow();
-  document.querySelector(".opened")?.scrollIntoView({ block: "center" });
+  showOpened();
 } catch (error) {
   $("status").textContent = `The results didn’t load (${error.message}). Reload the page to try again.`;
 }
