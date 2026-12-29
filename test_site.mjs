@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { FACTS, USES, clock, loadBoard, menu, readLink, view, writeLink, written } from "./site/picks.mjs";
-import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard } from "./site/board.mjs";
+import { COLUMNS, boardView, details, latest, opensBoard, readBoard, scoreLink, writeBoard } from "./site/board.mjs";
 
 const data = JSON.parse(readFileSync(new URL("./site/data/leaderboard.json", import.meta.url)));
 const board = loadBoard(data);
@@ -703,4 +703,32 @@ test("Protocol 5 reports cannot change winners or inject server markup", () => {
   assert.match(html, /&lt;iframe&gt;/);
   assert.doesNotMatch(html, /<script>|<iframe>/);
   assert.deepEqual(loadBoard({...data, previews:reports}), loadBoard({...data, previews:[]}));
+});
+
+test("SparkIndex preview links preserve both views, filters, history and selected runs", () => {
+  for (const link of ["?view=leaderboard&tier=tp2&history=1&run=a&weights=official", "?model=M&tier=tp1&for=code"]) {
+    const preview = scoreLink(link, true);
+    assert.equal(new URLSearchParams(preview).get("score"), "2.4");
+    assert.equal(scoreLink(preview, true), preview);
+    assert.equal(scoreLink(preview, false), link);
+    assert.equal(opensBoard(preview), opensBoard(link));
+  }
+});
+
+test("SparkIndex 2.4 uses its own representatives in the board, feed and picks", () => {
+  const runs = [run("a", { engine_family: "one" }), run("b", { engine_family: "one", is_current_best: false })];
+  const fixture = { runs, sparkindex_24: {
+    a: { total: 79.3, total_exact: 79.3333, deductions: { vision: 0.666667 }, is_current_best: false },
+    b: { total: 80, total_exact: 80, deductions: {}, is_current_best: true },
+  } };
+  const stable = loadBoard(fixture), preview = loadBoard(fixture, true);
+  const state = readBoard("?model=M-1", preview);
+  assert.equal(boardView(preview, state).sections[0].rows[0].engine.id, "b");
+  assert.equal(latest(preview, state)[0].engine.id, "b");
+  assert.equal(view(preview, readLink("", preview)).top.id, "b");
+  assert.equal(preview.byId.get("a").raw, 80);
+  assert.equal(preview.byId.get("a").index, 79.3);
+  assert.equal(stable.byId.get("a").index, 80);
+  assert.equal(stable.groups[0].engines[0].id, "a");
+  assert.equal(readBoard("?run=a", preview).older, true);
 });

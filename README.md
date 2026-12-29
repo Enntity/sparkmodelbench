@@ -96,7 +96,7 @@ The page replays two races from the receipts, one after the other. In the first,
 
 ## Serving precision
 
-Choose **All engines** for the full board or **Official weights** (`?weights=official`) for the model maker’s own release, unmodified, with full-precision KV. Older `?weights=unchanged` links open Official weights. The **Full features** badge marks verified capability coverage. The two are independent. Open a row for feature details. **Features unverified** means evidence is missing. **Vision disabled** and **Context limited** describe the actual configuration. They do not change SparkIndex. See the [evidence rules](SUBMISSIONS.md#feature-support).
+Choose **All engines** for the full board or **Official weights** (`?weights=official`) for the model maker’s own release, unmodified, with full-precision KV. Older `?weights=unchanged` links open Official weights. The **Full features** badge marks verified capability coverage. The two are independent. Open a row for feature details. **Features unverified** means evidence is missing. **Vision disabled** and **Context limited** describe the actual configuration. They leave SparkIndex 2.3 unchanged and can reduce the optional 2.4 preview. See the [evidence rules](SUBMISSIONS.md#feature-support).
 
 | Label | What it tells you |
 |---|---|
@@ -148,6 +148,22 @@ Supply these fields in `entry.json`. This example describes the precision of a p
 Schema 8 exposes `badges.native`, `badges.lossy` (yellow, red or null) and `badges.incomplete` (evidence gaps or null). Configuration filters use `precision_flags`. These fields replace the previous `precision_tags` list.
 
 ## Reading quality and prompt NLL
+
+### SparkIndex 2.4 preview
+
+[Preview 2.4](https://enntity.github.io/sparkmodelbench/?score=2.4) or select **2.4 preview** on the leaderboard. SparkIndex 2.3 remains the default. Shared links preserve the version. Open a row to see the raw score, itemized deductions, capability evidence and adjusted score.
+
+The compiler first completes 2.3 with its usual references. For each run it then subtracts up to four points from the published 2.3 `total_exact`. The deductions reflect the configuration that actually ran.
+
+- A confirmed restriction on vision, tools or reasoning costs ⅔ point per applicable feature. Two restrictions equal one of the 12 task checks worth 16 points together.
+- For known positive native and configured context windows, subtract `(2/3) × clamp(log2(native / max(limit, 131072)), 0, 3)`. A 1M model served at 256K loses 1⅓ points. The 128K floor limits overlap with scored retrieval and prefill depths.
+- Missing evidence, inconclusive checks, clocks and telemetry cost zero. Prediction drift is already reflected in NLL.
+
+Scores stop at zero. The compiler uses unrounded deductions, publishes four decimal places for ranking and one for display, and applies the same family selection and tie rules separately to each version. The six bars still show the raw pillars. The optional `sparkindex_24` map in the leaderboard JSON is keyed by run ID. All default scores and references stay in their existing fields.
+
+Thanks to [bertholomus for the reproduction work and scoring design in #242](https://github.com/Enntity/sparkmodelbench/pull/242). See the [maintainer decision and backtest](https://github.com/Enntity/sparkmodelbench/pull/242#issuecomment-8169528658).
+
+### SparkIndex 2.3
 
 **SparkIndex 2.3** assigns 16 points to correct work and 4 to timely completion. The 5 decode gate points and all other scoring components stay unchanged. The same formula applies to current and historical runs.
 

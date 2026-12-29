@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=15";
-import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard } from "./board.mjs?v=15";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=16";
+import { COLUMNS, boardView, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=16";
 import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=11";
 
@@ -9,7 +9,9 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
-let board, state, now;
+let board, state, now, stableBoard, previewBoard;
+const writeLink = (options) => scoreLink(pickLink(options), board === previewBoard);
+const writeBoard = (options) => scoreLink(boardLink(options), board === previewBoard);
 let reports = [];
 let showAll = false, onBoard = false;
 let shown = FEED; // entries in the feed
@@ -264,12 +266,24 @@ const drawClosest = (rows, tier) => `<p class="alert">${icon("alert")}No engine 
     <h2>Closest: other quants, run as published</h2><ul class="feed">${rows.map((row) => drawEntry(row,
     `<span class="where"><small>${row.place === "–" ? "Not ranked. This engine places with a higher-scoring run" : `#${row.place} of ${row.of} among all engines`}</small></span>`)).join("")}</ul>` : ""}`;
 
+function adjustment(e) {
+  if (!e.deductions) return "";
+  const lines = Object.entries(e.deductions).map(([feature, cost]) => {
+    const reason = e.support.descriptions[feature];
+    const label = feature === "context" ? `${e.context.toLocaleString("en-US")} tokens · ${reason}` : reason;
+    return `<span>−${cost.toFixed(2)} ${esc(label)}</span>`;
+  });
+  return `<p class="adjustment"><strong>2.3 raw ${e.raw.toFixed(1)} → 2.4 preview ${e.index.toFixed(1)}</strong>
+    ${lines.join("") || " · No deductions"}</p>`;
+}
+
 function drawDetails(e, cells) {
   const d = details(board, e), out = (href, label) => (href ? `<a href="${esc(href)}" target="_blank" rel="noopener">${label}</a>` : "");
   return `<tr class="details"><td colspan="${COLUMNS.length + 2}"><div>
     <dl class="figures">${COLUMNS.map((c, i) => `<div><dt>${c.label} <small>${c.unit}</small></dt><dd${cells[i].best ? ' class="best"' : ""}>${cells[i].text}</dd></div>`).join("")}</dl>
     <dl class="points">${d.points.map((p) => `<div style="--share: ${p.share * 100}%; --part: var(--${p.key})"><dt>${p.label} <small>of ${p.max}</small></dt><dd>${p.points}</dd></div>`).join("")}</dl>
     <div>
+      ${adjustment(e)}
       ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
       <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a><button type="button" class="link" data-copy="${esc(writeBoard(state))}">Copy link</button>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
@@ -363,7 +377,7 @@ function drawPick() {
   $("weights").textContent = `${now.weights.says} ${now.weights.offer}`;
   $("swap").textContent = now.weights.action;
   $("swap").hidden = !now.weights.next;
-  $("cautions").innerHTML = now.cautions.map((c) => `<p>${esc(c)}</p>`).join("");
+  $("cautions").innerHTML = adjustment(top) + now.cautions.map((c) => `<p>${esc(c)}</p>`).join("");
   $("get").hidden = !top.source;
   if (top.source) $("get").href = top.source;
   else $("get").removeAttribute("href");
@@ -403,11 +417,19 @@ function showOpened() {
 
 function follow() {
   closeMenu();
+  const preview = Boolean(previewBoard) && new URLSearchParams(location.search).get("score") === "2.4";
+  board = preview ? previewBoard : stableBoard;
+  $("scoreNote").hidden = !preview;
+  for (const id of ["stableScore", "previewScore"]) {
+    const next = id === "previewScore";
+    $(id).href = scoreLink(location.search, next);
+    $(id).ariaCurrent = next === preview ? "page" : null;
+  }
   onBoard = opensBoard(location.search);
   state = (onBoard ? readBoard : readLink)(location.search, board);
   last[onBoard ? "toBoard" : "toPick"] = onBoard ? writeBoard(state) : writeLink(state);
   for (const id in last) {
-    $(id).href = last[id];
+    $(id).href = scoreLink(last[id], preview);
     $(id).ariaCurrent = (id === "toBoard") === onBoard ? "page" : null;
   }
   $("board").hidden = !onBoard;
@@ -482,17 +504,21 @@ $("theme").addEventListener("click", () => {
 });
 
 try {
-  const response = await fetch("data/leaderboard.json?v=12", { cache: "no-cache" });
+  const response = await fetch("data/leaderboard.json?v=13", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const data = await response.json();
-  board = loadBoard(data);
+  stableBoard = loadBoard(data);
+  if (data.sparkindex_24) {
+    previewBoard = loadBoard(data, true);
+    $("scoreVersion").hidden = false;
+  }
   reports = data.previews || [];
   if (reports.length) {
     $("preview").innerHTML = panel(reports);
     $("preview").hidden = false;
     $("preview").open = location.hash === "#preview";
   }
-  $("updated").textContent = `Results through ${new Date(board.updated).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}.`;
+  $("updated").textContent = `Results through ${new Date(stableBoard.updated).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}.`;
   listen();
   $("main").hidden = false;
   $("status").hidden = true;

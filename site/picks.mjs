@@ -104,11 +104,11 @@ function support(run) {
   const limits = Object.entries(features).filter(([, v]) => ["disabled", "unsupported", "limited"].includes(v));
   const summary = complete ? "Full features" : limits.length
     ? limits.map(([k, v]) => `${names[k]} ${v}`).join(" · ") : "Features unverified";
-  const details = Object.entries(features).map(([key, value]) => {
+  const descriptions = Object.fromEntries(Object.entries(features).map(([key, value]) => {
     const size = key === "context" && context ? ` (native ${whole(context)})` : "";
-    return `${names[key]}${size} · ${value === "reported" ? "reported, unverified" : value}`;
-  });
-  return { complete, summary, details, limited: limits.length > 0 };
+    return [key, `${names[key]}${size} · ${value === "reported" ? "reported, unverified" : value}`];
+  }));
+  return { complete, summary, descriptions, details: Object.values(descriptions), limited: limits.length > 0 };
 }
 
 function toEngine(run) {
@@ -172,8 +172,16 @@ export function category(group, state) {
   return state.official ? group.official : group.all;
 }
 
-export function loadBoard(data) {
-  const engines = data.runs.map(toEngine), groups = new Map();
+// The compiler selects representatives independently for each scoring version.
+export function loadBoard(data, preview = false) {
+  const engines = data.runs.map((run) => {
+    const e = toEngine(run);
+    if (!preview) return e;
+    const score = data.sparkindex_24[run.id];
+    return { ...e, raw: e.index, deductions: score.deductions, index: score.total,
+      exact: score.total_exact, archived: !score.is_current_best };
+  });
+  const groups = new Map();
   for (const e of engines) {
     if (e.archived) { e.name = `${e.full} (archived)`; continue; }
     const key = `${e.model}/${e.tier}`;

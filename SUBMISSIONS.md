@@ -55,7 +55,7 @@ Add these fields alongside the [precision and hardware metadata](README.md#submi
 
 ## Feature support
 
-**All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Official weights** independently requires the model maker’s own release, [run unmodified](README.md#serving-precision). Somebody else’s quant shows its publisher and ranks under All engines. A build can qualify for either, both or neither. Always disclose missing features, including on official weights. All engines and Official weights each rank the best qualifying run per engine family and approved mode within a model and hardware tier. These checks add no points and never change overall rankings.
+**All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Official weights** independently requires the model maker’s own release, [run unmodified](README.md#serving-precision). Somebody else’s quant shows its publisher and ranks under All engines. A build can qualify for either, both or neither. Always disclose missing features, including on official weights. All engines and Official weights each rank the best qualifying run per engine family and approved mode within a model and hardware tier. These checks leave the default SparkIndex 2.3 rankings unchanged. The [2.4 preview](README.md#sparkindex-24-preview) deducts points only for confirmed restrictions.
 
 Add a `capabilities` object to every new entry. Include every key in the model’s [reference profile](leaderboard/capability_profiles.json). For example, a NemoChonk Nano build with vision turned off and a shorter context window could declare
 
@@ -76,6 +76,12 @@ Use `reported` for support you claim, `limited` for partial support, `disabled` 
 
 Profiles describe the original model and variant. For a new model or changed capability, link the upstream release and request a separate maintainer review of the profile. Include all native modalities and controls, including audio, video or schema-constrained output where applicable. Until a profile can be established, hold new runs for that model. A zero reference context marks an unresolved historical checkpoint and prevents certification.
 
+### Record checks for new measurements
+
+For every new or replaced measurement, record a check for each applicable scoring feature (vision, tools, reasoning and context) or disclose its restriction. Use the command below with the exact benchmarked setup. A recorded timeout or inconclusive response meets the attempt requirement and earns no verification. A skipped probe needs a documented restriction or a supplement. A recorded context limit below native documents the reduction. Explain partial support in the notes. Reviewers should reconcile claims against the flags and receipts, including any repeated failures.
+
+PR validation compares changed result files with the base revision. Run `python3 leaderboard/build.py --check --evidence-since origin/main` after staging new results. Existing measurements need no retroactive probe. A supplement for the same build and configuration can update the preview without changing 2.3.
+
 ### Collect evidence for Full features
 
 Add these options to the [normal run](README.md#run) with your own profile name and exact package revision
@@ -93,7 +99,7 @@ The harness writes `capabilities.json` after the scored lanes, before checksums.
 - Verify the native context limit with a successful request and token counts. The receipt represents identical repeated input IDs compactly as `repeat_token` and `count`. Confirm structured output against its schema where the reference requires it.
 - For nonstandard interfaces, extra reasoning modes, video or audio, include `capability_supplement.json` alongside the untouched receipt. Key it by feature. Each value must contain the raw `request`, `response` and a reproducible `check` with expected output. Arrays can record multiple exchanges. Supply any referenced fixtures. Maintainers must inspect this evidence.
 
-Existing runs may add evidence without touching scores. Use the same command with `--supplement-result PATH/TO/result.json` and a fresh `--out` directory. Preserve the original receipt and checksums. Prove that the reproduced build and configuration are identical, including the original engine commit, image digest or equivalent reproducible build evidence for historical receipts. The reviewer must reconcile the supplied package revision with the historical recipe and receipt before approval. Otherwise submit a fresh run. Historical backfill uses recorded text completion gates, successful tool exchanges, declared limits and [reviewed disclosures](leaderboard/historical_features.json). A reported feature alone never qualifies.
+Existing runs may add evidence without changing their 2.3 scores. Use the same command with `--supplement-result PATH/TO/result.json` and a fresh `--out` directory. Preserve the original receipt and checksums. Prove that the reproduced build and configuration are identical, including the original engine commit, image digest or equivalent reproducible build evidence for historical receipts. The reviewer must reconcile the supplied package revision with the historical recipe and receipt before approval. Otherwise submit a fresh run. Historical backfill uses recorded text completion gates, successful tool exchanges, declared limits and [reviewed disclosures](leaderboard/historical_features.json). A reported feature alone never qualifies.
 
 ## Before opening a PR
 
