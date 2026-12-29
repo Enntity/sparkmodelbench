@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=15";
+import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=16";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -23,6 +23,13 @@ const MEDALS = ["", "gold", "silver", "bronze"];
 const part = (n, of) => (of ? n / of : null);
 
 /* Links. Every link shared from the original page keeps working, and opens here. */
+
+export function scoreLink(search, preview) {
+  const params = new URLSearchParams(search);
+  if (preview) params.set("score", "2.4");
+  else params.delete("score");
+  return "?" + params;
+}
 
 const OLD_FILTERS = { lossy: "drift", yellow: "drift", red: "drift", incomplete: "incomplete", "fixed-temp": "temp" };
 
