@@ -48,17 +48,24 @@ def main():
                    help="concurrency (RigMark's 1/2/4/8-request sweep) runs only when named")
     p.add_argument("--capabilities", choices=sorted(capabilities.PROFILES), metavar="PROFILE",
                    help="probe the named profile after the measured lanes, on the same server")
-    p.add_argument("--build-revision", help="exact package commit or artifact digest for the capability receipt")
+    p.add_argument("--build-revision", help="exact package commit or artifact digest for the evidence receipt")
     p.add_argument("--skip-feature", action="append", default=[], help="omit an unavailable or separately tested probe")
     p.add_argument("--supplement-result", type=Path, help="only collect probes for an existing result, in a fresh output folder")
+    p.add_argument("--generation-only", action="store_true",
+                   help="capture generation.json alone for an existing result with --protocol 6")
     p.add_argument("--protocol", type=int, choices=(5, 6), default=5,
                    help="6 collects matched generation evidence and execution disclosures")
     p.add_argument("--execution", type=Path, help="Protocol 6 execution profile JSON")
     args = p.parse_args()
     protocol = PLAN if args.protocol == 6 else json.loads((ROOT / "protocol5.json").read_text())
+    if args.generation_only:
+        if args.protocol != 6 or not args.supplement_result:
+            p.error("--generation-only requires --protocol 6 and --supplement-result")
+        if args.capabilities or args.skip_feature:
+            p.error("--generation-only cannot be combined with --capabilities or --skip-feature")
     if args.protocol == 6:
-        if not (args.execution and args.capabilities and args.build_revision):
-            p.error("Protocol 6 requires --execution, --capabilities and --build-revision")
+        if not args.execution or not args.build_revision or not (args.capabilities or args.generation_only):
+            p.error("Protocol 6 requires --execution, --build-revision and --capabilities or --generation-only")
         if not re.fullmatch(r"[a-fA-F0-9]{40}|sha256:[a-fA-F0-9]{64}", args.build_revision):
             p.error("Protocol 6 requires an immutable commit or artifact digest")
         settings = protocol6.disclosure(json.loads(args.execution.read_text()))
@@ -67,7 +74,7 @@ def main():
     if args.capabilities:
         if not args.build_revision or set(args.skip_feature) - set(capabilities.PROFILES[args.capabilities]["requires"]):
             p.error("supply --build-revision and skip only features in the profile")
-    elif args.supplement_result or args.skip_feature or args.build_revision:
+    elif not args.generation_only and (args.supplement_result or args.skip_feature or args.build_revision):
         p.error("specify --capabilities PROFILE")
     dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
                                      "run.py", "leaderboard/protocol6.py", "protocol5.json", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
@@ -96,9 +103,18 @@ def main():
         prior = json.loads(raw)
         if prior["model"] != args.model or prior["appliance"] != meta:
             p.error("supplement must use identical model and appliance metadata")
+        if args.protocol == 6:
+            entry_path = args.supplement_result.parent / "entry.json"
+            if entry_path.is_file():
+                pinned = json.loads(entry_path.read_text()).get("build_revision")
+                if pinned and pinned != args.build_revision:
+                    p.error("supplement must match the original build revision")
+            if prior.get("protocol", {}).get("version") == 6 and settings != prior.get("execution"):
+                p.error("supplement must match the original execution profile")
         out.mkdir(parents=True, exist_ok=False)
-        write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
-              raw, args.build_revision, args.skip_feature))
+        if args.capabilities:
+            write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
+                  raw, args.build_revision, args.skip_feature))
         if args.protocol == 6:
             write(out / "generation.json", protocol6.candidate(client, raw, args.build_revision, settings))
         return 0

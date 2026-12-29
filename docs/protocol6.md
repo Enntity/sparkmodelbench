@@ -19,7 +19,20 @@ Use a fresh trial. Pass the same fresh `--trial` to matched contenders. Keep the
 
 Protocol 6 records execution and scoped observations in result.json, plus generation.json with the exact result digest, tested revision, prompt identifiers, response text, finish reasons, usage, request timestamps, token traces when available and errors. Local nvidia-smi sampling every two seconds is best effort. A loopback URL can be forwarded and multiple nodes may serve a request. The runner's device list, driver and clock readings cannot establish cluster identity. Remote endpoints and missing telemetry cost zero. Preserve all C4 event files. The builder checks Protocol 6 timings against those events and exposes first-event and first-visible timestamps from round start alongside inter-event gaps. An ordinary first token can include reasoning.
 
-**Historical supplements.** Repeat the command with `--supplement-result PATH/TO/result.json` and a fresh output directory. Supply the original model and appliance metadata, identical configuration and proven build revision. Submit generation.json separately, preserving the original evidence and checksums. Follow the existing capability review process for any capability supplements. Older entries without a pinned build require manual reconciliation. If the build cannot be established, measure it afresh.
+## Add decode fidelity to an existing run
+
+Use the same public build, checkpoint, tokenizer, template, hardware, serving flags, model alias and appliance metadata as the published run. If the entry has no pinned revision, include evidence that a maintainer can use to identify the original build. If you cannot reproduce it, submit a fresh benchmark. If the run already has a `generation.json`, request a review of that receipt first.
+
+```sh
+RUN="leaderboard/runs/$SLUG"
+python3 run.py --protocol 6 --generation-only --supplement-result "$RUN/result.json" \
+  --execution execution.json --build-revision "$REVISION" --metadata appliance.json \
+  --base-url "$CANDIDATE_URL" --model "$MODEL" --out runs/supplement
+```
+
+Use a fresh output directory. This command collects serial and four-client generation evidence without repeating the ranked lanes or capability probes. It binds the receipt to the original result and checks any recorded build revision and Protocol 6 execution profile. Inspect the output for sensitive information. Copy only `runs/supplement/generation.json` into the original entry directory. Preserve the original result, entry, date, protocol and checksums. Rebuild with `python3 leaderboard/build.py` and submit the receipt, updated leaderboard and reproduction details in a separate PR.
+
+A maintainer verifies the match and collects the independent reference described below. Each unreviewed or unmeasured load earns zero. Reviewed agreement can add up to six points per load to the 2.4 score. Verification gives no ranking priority and cannot supply missing prompt evidence. SparkIndex 2.3 standings stay unchanged.
 
 ## Compare ordinary generation
 
