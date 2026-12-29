@@ -19,7 +19,20 @@ Use a fresh trial. Pass the same fresh `--trial` to matched contenders. Keep the
 
 Protocol 6 records execution and scoped observations in result.json, plus generation.json with the exact result digest, tested revision, prompt identifiers, response text, finish reasons, usage, request timestamps, token traces when available and errors. Local nvidia-smi sampling every two seconds is best effort. A loopback URL can be forwarded and multiple nodes may serve a request. The runner's device list, driver and clock readings cannot establish cluster identity. Remote endpoints and missing telemetry cost zero. Preserve all C4 event files. The builder checks Protocol 6 timings against those events and exposes first-event and first-visible timestamps from round start alongside inter-event gaps. An ordinary first token can include reasoning.
 
-**Historical supplements.** Repeat the command with `--supplement-result PATH/TO/result.json` and a fresh output directory. Supply the original model and appliance metadata, identical configuration and proven build revision. Submit generation.json separately, preserving the original evidence and checksums. Follow the existing capability review process for any capability supplements. Older entries without a pinned build require manual reconciliation. If the build cannot be established, measure it afresh.
+## Add decode fidelity to an existing run
+
+You can submit a separate PR for an existing entry. Reproduce the exact build, checkpoint, tokenizer, template, serving flags, hardware and configuration. Use the original model alias and appliance metadata. For an older entry without a pinned revision, provide evidence that lets a maintainer verify the build. If you cannot establish that match, submit a fresh benchmark.
+
+```sh
+RUN="leaderboard/runs/$SLUG"
+python3 run.py --protocol 6 --generation-only --supplement-result "$RUN/result.json" \
+  --execution execution.json --build-revision "$REVISION" --metadata appliance.json \
+  --base-url "$CANDIDATE_URL" --model "$MODEL" --out runs/supplement
+```
+
+This runs only the serial and four-client generation comparisons against the candidate. It uses the original trial or a challenge derived from the original result. Inspect the output for sensitive material. Add `runs/supplement/generation.json` to the existing entry directory as `generation.json` and rebuild with `python3 leaderboard/build.py`. Keep the original result, protocol, entry, date and checksums intact. Include the rebuilt leaderboard data and reproduction evidence in the PR. If the entry already has a candidate receipt, request a reference review of that receipt first. Never combine tests from different runs.
+
+The maintainer runs the comparison below in a copy of the updated entry directory. After checking the evidence, the maintainer adds the independent reference and review digest, rebuilds and checks the preview standings before merging. This updates only the preview. It cannot replace missing prompt NLL tests. To also collect capability probes, replace `--generation-only` with `--capabilities "$PROFILE"` and follow the [separate review process](../SUBMISSIONS.md).
 
 ## Compare ordinary generation
 
@@ -52,7 +65,11 @@ The candidate trace never substitutes for ordinary generation. Diagnostics inclu
 
 C4 uses the same per-model wall reference. Before scaling by ½, award eight points × best wall / median wall (capped at eight), five × the mean of min(1, 2 seconds / wait) for the 12 measured requests, four × min(1, 2 seconds / worst visible gap), and three × the fraction of complete rounds. The two-second budget matches the existing gap allowance. Warmups are excluded. Missing waits get zero. Transport failures have no C4 score. Reasoning-only families retain the established token-completion rule and use 12 wall points in place of wall plus visible continuity.
 
-All historical runs keep their measured prompt, task, retrieval and serving evidence. No inferred decode passes. Open a row to see which loads were measured. The revised preview uses the completed 2.3 references, independently selects representatives by four-decimal scores, and shares displayed ties. Missing fidelity is never renormalized. This means a newly verified run can gain up to 12 points over older runs. Keep both versions visible during evidence collection.
+All historical runs keep their measured prompt, task, retrieval and serving evidence. No inferred decode passes. Open a row to see which loads were measured. The revised preview uses the completed 2.3 references.
+
+**Ranking.** Runs with reviewed, scoreable serial and four-client results rank first. All other runs form a second group, including partial and pending reviews. Either group can include any protocol version. A measured zero counts as evidence and earns zero points. This priority reflects test coverage, regardless of agreement, feature status or weight source. It also applies when choosing the representative for each family and mode. Within each group, use the four-decimal score to choose representatives and share places for equal displayed scores. Leaderboard column sorts operate within each group. The latest feed stays chronological and use-specific picks retain their own metrics.
+
+Missing fidelity is never renormalized. This means a newly verified run can gain up to 12 points over older runs. Keep both versions visible during evidence collection.
 
 ## Historical backtest
 

@@ -87,7 +87,7 @@ Gold, silver and bronze mark SparkIndex places 1, 2 and 3 in a table with at lea
 | Badge | Who gets it |
 |---|---|
 | **Fastest code**, **Fastest reader**, **Fastest 4 at once**, **Fastest 8 at once** | The best code decode speed, cold 32K prefill speed, staggered C4 time and eight-request throughput, where at least two engines have a sound result. Speeds measured on unfinished replies and cold reads that could not be verified win no badge. |
-| **Best official** | The highest SparkIndex among engines on official weights in a mixed table. |
+| **Best official** | The highest-ranked engine on official weights in a mixed table. |
 | **Every task passed** | Any engine that passed every agent task. |
 
 A star marks a number that needs a footnote: regraded tasks, lookups or NLL that skipped a length, unfinished replies, or a cold read that could not be verified. Open the engine to read it. Engines made by Enntity, which runs this benchmark, say so.
@@ -156,6 +156,8 @@ Schema 8 exposes `badges.native`, `badges.lossy` (yellow, red or null) and `badg
 [Preview 2.4](https://enntity.github.io/sparkmodelbench/?score=2.4) or select **2.4 preview** on the leaderboard. SparkIndex 2.3 remains the default. Shared links preserve the version. Open a row to see the raw score, itemized deductions, capability evidence and adjusted score.
 
 The [revised preview](docs/protocol6.md) gives 25 points to correct work and output gates, 10 to retrieval, 8 to prompt fidelity, 12 to reviewed decode fidelity, 15 to feature coverage and 30 to speed. It accounts for the wait before streaming starts. A run without reviewed generation comparisons can earn up to 88. Missing prompt comparisons earn zero in their respective buckets. Historical feature disclosures stay grandfathered. The preview cannot certify lossless execution.
+
+**2.4 ranks runs with both reviewed decode comparisons scored first.** The remaining runs follow in score order. Ties share a place within each group. A measured zero counts as evidence. You can [add decode fidelity separately](docs/protocol6.md#add-decode-fidelity-to-an-existing-run) for the original build without repeating other lanes.
 
 The compiler finishes 2.3 before ranking the preview. The `sparkindex_24` map in the leaderboard JSON holds each run's preview breakdown and representative flag. The [backtest](docs/protocol6.md#historical-backtest) covers the transition from the earlier four-point adjustment discussed in [#242](https://github.com/Enntity/sparkmodelbench/pull/242).
 

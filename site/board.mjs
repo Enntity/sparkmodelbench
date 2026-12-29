@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=17";
+import { OFFICIAL, byIndex, decodeOrder, placeIn, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=18";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -92,20 +92,22 @@ export function writeBoard({ model, tier, sort, reverse, q, official, older, run
 
 function sorted(engines, { sort, reverse }) {
   const flip = (reverse ? -1 : 1) * (lowFirst(sort) ? 1 : -1);
-  if (sort === "engine") return [...engines].sort((a, b) => flip * a.name.localeCompare(b.name, "en", { numeric: true }));
+  if (sort === "engine") return [...engines].sort((a, b) => decodeOrder(a, b) || flip * a.name.localeCompare(b.name, "en", { numeric: true }));
   const { value } = COLUMNS.find((c) => c.key === sort);
-  return [...engines].sort((a, b) => has(value(b)) - has(value(a)) || (has(value(a)) && flip * (value(a) - value(b))) || b.exact - a.exact);
+  return [...engines].sort((a, b) => decodeOrder(a, b) || has(value(b)) - has(value(a)) || (has(value(a)) && flip * (value(a) - value(b))) || b.exact - a.exact);
 }
 
 // Places, medals, badges and marks compare every ranked engine in the category, so a search never hands one to somebody else.
 function toSection(group, engines, state) {
   const { model, tier, engines: everyone } = group;
-  const ranked = categoryRuns(group, state).filter((e) => !e.archived), placeIn = (list, engine) => 1 + list.filter((e) => e.index > engine.index).length;
+  const ranked = categoryRuns(group, state).filter((e) => !e.archived);
   const contested = ranked.length > 1, official = ranked.filter((e) => e.weights.official);
   const best = COLUMNS.map((c) => { const all = ranked.filter((e) => !unsound(e, c.field)).map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
-  const leads = (e, i) => !e.archived && !unsound(e, COLUMNS[i].field) && has(best[i]) && COLUMNS[i].value(e) === best[i];
+  const leadsIndex = (e, list) => !list.some((other) => byIndex(other, e) < 0);
+  const leads = (e, i) => !e.archived && !unsound(e, COLUMNS[i].field) && has(best[i]) &&
+    (COLUMNS[i].key === "composite" ? leadsIndex(e, ranked) : COLUMNS[i].value(e) === best[i]);
   const awards = (e) => (e.archived ? [] : [
-    official.length < ranked.length && e.weights.official && e.exact === Math.max(...official.map((x) => x.exact)) && { label: "Best official", about: "Highest score here on the model maker’s own weights, unmodified" },
+    official.length < ranked.length && e.weights.official && leadsIndex(e, official) && { label: "Best official", about: "Highest ranked here on the model maker’s own weights, unmodified" },
     e.tasksOf > 0 && e.tasks === e.tasksOf && { label: "Every task passed", about: `${e.tasks} of ${e.tasksOf} agent tasks`, part: "quality" },
     ...COLUMNS.map((c, i) => c.award && leads(e, i) && { label: c.award, about: `${c.about}. ${c.show(e)}, the best full result here`, part: c.part }),
   ].filter(Boolean));

@@ -745,3 +745,35 @@ test("revised preview shows six independent components, reconciled for every row
     assert.equal(e.raw, board.byId.get(e.id).index);
   }
 });
+
+test("2.4 ranks both reviewed loads first, including lower scores and cross-group ties", () => {
+  const official = { badges: { official: true } };
+  const runs = [
+    scored("absent", 88, 200, official),
+    scored("partial", 75, 150),
+    scored("tested", 75, 100, { ...official, engine_family: "one" }),
+    scored("other", 75, 110),
+    scored("older", 85, 180, { ...official, engine_family: "one", is_current_best: false }),
+  ];
+  const loads = [0, 1, 2, 2, 0];
+  const sparkindex_24 = Object.fromEntries(runs.map((r, i) => [r.id, {
+    ...r.composite, measured_decode: loads[i], is_current_best: r.is_current_best,
+    pillars: { quality: 25, lookup: 10, prompt: 8, generation: 0, features: 15, speed: r.composite.total - 58 },
+  }]));
+  const preview = loadBoard({ runs, sparkindex_24 }, true);
+  const state = readBoard("?model=M-1", preview);
+  const rows = (over = {}) => boardView(preview, { ...state, ...over }).sections[0].rows;
+  assert.deepEqual(rows().map((r) => r.place), [1, 1, 3, 4]);
+  assert.deepEqual(rows().map((r) => r.cells[0].best), [true, true, false, false]);
+  assert.deepEqual(rows({ official: true }).map((r) => r.engine.id), ["tested", "absent"]);
+  assert.ok(rows().find((r) => r.engine.id === "tested").awards.some((a) => a.label === "Best official"));
+  assert.equal(rows({ q: "absent" })[0].place, 3);
+  for (const sort of ["engine", ...COLUMNS.map((c) => c.key)]) for (const reverse of [false, true]) {
+    assert.deepEqual(rows({ sort, reverse }).map((r) => r.engine.preview.measured_decode === 2), [true, true, false, false]);
+  }
+  assert.deepEqual(at(preview).rows.map((r) => r.place), [1, 1, 3, 4]);
+  assert.match(at(preview, { official: true }).reason, /both decode tests/);
+  assert.equal(at(preview, { use: "code" }).top.id, "absent");
+  assert.equal(at(loadBoard({ runs, sparkindex_24 })).top.id, "absent");
+  assert.equal(latest(preview, state).find((r) => r.engine.id === "partial").place, 4);
+});

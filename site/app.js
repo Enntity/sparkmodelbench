@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=17";
-import { COLUMNS, PREVIEW_PARTS, boardView, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=17";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=18";
+import { COLUMNS, PREVIEW_PARTS, boardView, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=18";
 import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=11";
 
@@ -223,7 +223,7 @@ const medalOr = (medal, place) => (medal ? `<span class="medal" title="${medal[0
 const chips = ({ engine: e, awards, warnings }) => `<span class="chips">${[
   ...awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)),
   e.ours && '<b class="chip">Made by Enntity</b>', e.weights.official && !state.official && chip("", "check", e.weights.label, e.weights.says), e.weights.published && `<b class="chip" title="${esc(e.weights.says)}">${esc(e.weights.label)}</b>`, e.support.complete && chip("", "check", e.support.summary),
-  e.preview && `<b class="chip" title="Reviewed comparisons with a stable reference, single and concurrent">${e.preview.measured_decode ? `Decode tested ${e.preview.measured_decode}/2` : "Decode unverified"}</b>`,
+  e.preview && `<b class="chip" title="Runs with both reviewed decode comparisons rank first. Agreement determines points.">${e.preview.measured_decode ? `Decode tested ${e.preview.measured_decode}/2` : "Decode unverified"}</b>`,
   ...[e.unavailable, ...(e.support.limited ? e.support.summary.split(" · ") : []), ...warnings].filter(Boolean).map((w) => chip("warn", "alert", w)),
 ].filter(Boolean).join("")}</span>`;
 const units = (tier) => `<span class="units">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}</span>`;
@@ -265,7 +265,7 @@ function drawFeed(entries) {
 // A board nobody has run on official weights yet still answers: here is whose quant comes closest, and where it places overall.
 const drawClosest = (rows, tier) => `<p class="alert">${icon("alert")}No engine runs the official weights on ${sparks(tier)} yet.</p>${rows.length ? `
     <h2>Closest: other quants, run as published</h2><ul class="feed">${rows.map((row) => drawEntry(row,
-    `<span class="where"><small>${row.place === "–" ? "Not ranked. This engine places with a higher-scoring run" : `#${row.place} of ${row.of} among all engines`}</small></span>`)).join("")}</ul>` : ""}`;
+    `<span class="where"><small>${row.place === "–" ? "Not ranked. Another run represents this engine" : `#${row.place} of ${row.of} among all engines`}</small></span>`)).join("")}</ul>` : ""}`;
 
 function adjustment(e) {
   const s = e.preview;

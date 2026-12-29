@@ -155,10 +155,15 @@ function nameEngines(engines) {
   for (const e of engines) e.name = options.map((f) => f(e)).find((name, i) => engines.filter((x) => options[i](x) === name).length === 1);
 }
 
+// A scored zero is measured. Pending, absent and partial reviews stay in the second group.
+export const decodeOrder = (a, b) => Number(b.preview?.measured_decode === 2) - Number(a.preview?.measured_decode === 2);
+export const byIndex = (a, b) => decodeOrder(a, b) || b.exact - a.exact;
+export const placeIn = (list, engine) => 1 + list.filter((e) => (decodeOrder(e, engine) || engine.index - e.index) < 0).length;
+
 // Select within the eligible runs before selecting family representatives. Never mutate overall ranks.
 function categoryRuns(runs) {
   const seen = new Set();
-  const rows = [...runs].sort((a, b) => b.exact - a.exact || b.date.localeCompare(a.date) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+  const rows = [...runs].sort((a, b) => byIndex(a, b) || b.date.localeCompare(a.date) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
     .map((e) => {
       const key = e.familyKey, archived = seen.has(key);
       seen.add(key);
@@ -209,6 +214,7 @@ function nearest(board, model, tier) {
 }
 
 function ranked(engines, use) {
+  if (use === "everything") return [...engines].sort(byIndex);
   const { field } = USES[use], value = (e) => USES[use].value(e) ?? -1;
   return [...engines].sort((a, b) => unsound(a, field) - unsound(b, field) || value(b) - value(a) || b.exact - a.exact);
 }
@@ -283,7 +289,8 @@ function reasonFor(use, list, tier, official) {
   const [top, next] = list, { value, show, say } = USES[use];
   if (!next) return `It’s the only engine ${official ? "running the official weights" : "tested for this model"} on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
   if (use === "everything") {
-    const near = list.filter((e) => e !== top && top.index - e.index < 1.05).length;
+    if (decodeOrder(top, next)) return `It scores ${one(top.index)} out of 100 and ranks first because both decode tests have reviewed results. Other engines here still need one or both tests.`;
+    const near = list.filter((e) => e !== top && !decodeOrder(top, e) && top.index - e.index < 1.05).length;
     return near
       ? `It scores ${one(top.index)} out of 100, but it’s close: ${near === 1 ? `${next.name} is` : `${near} others are`} within a point. Pick a use above to separate them.`
       : `It scores ${one(top.index)} out of 100, ${one(top.index - next.index)} points ahead of ${next.name}.`;
@@ -294,7 +301,7 @@ function reasonFor(use, list, tier, official) {
   const lead = percent === null ? "the only engine with a full result on this"
     : show(mine) === show(theirs) || (use !== "answers" && percent < 1) ? `level with ${next.name}`
     : use === "answers" ? `ahead of ${next.name}` : `${percent}% faster than ${next.name}`;
-  const place = 1 + list.filter((e) => e.index > top.index).length;
+  const place = placeIn(list, top);
   const overall = place === 1 ? "" : ` On the full score it places ${place} of ${list.length}${official ? " engines on official weights" : ""}, behind ${best(list).name}.`;
   return `${say(top)}, ${lead}.${overall}`;
 }
@@ -307,6 +314,7 @@ function costOf(use, top, alt) {
   };
   const points = (a, b) => { const gap = Number(one(a)) - Number(one(b)); return gap > 0 ? `${one(gap)} points lower` : "level with the pick above"; };
   if (use === "everything") {
+    if (decodeOrder(top, alt)) return `${alt.name} scores ${one(alt.index)} and still needs a complete decode review.`;
     const code = has(top.code) && has(alt.code) && !unsound(top, "code") && !unsound(alt, "code") ? `, and writes code ${slower(top.code, alt.code)}` : "";
     return `${alt.name} scores ${one(alt.index)}, ${points(top.index, alt.index)}${code}.`;
   }
@@ -370,7 +378,7 @@ export function view(board, state) {
     title: list.length === 1 ? `The one ${official ? "engine on official weights" : "engine tested"}` : `${official ? `${list.length} engines on official weights` : `All ${list.length} engines`}, ranked for ${label}`, head,
     rows: list.map((engine, i) => ({
       engine, badges: badgeWords(engine), value: shown[i] === null ? "–" : starred(engine, field, shown[i]), share: numbers[i] === null ? 0 : numbers[i] / most,
-      place: numbers[i] === null || list.length === 1 ? "–" : 1 + numbers.filter((n) => n !== null && n > numbers[i]).length,
+      place: numbers[i] === null || list.length === 1 ? "–" : use === "everything" ? placeIn(list, engine) : 1 + numbers.filter((n) => n !== null && n > numbers[i]).length,
     })),
   };
 }
