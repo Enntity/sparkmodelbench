@@ -717,9 +717,10 @@ test("SparkIndex preview links preserve both views, filters, history and selecte
 
 test("SparkIndex 2.4 uses its own representatives in the board, feed and picks", () => {
   const runs = [run("a", { engine_family: "one" }), run("b", { engine_family: "one", is_current_best: false })];
+  const pillars = { quality: 25, lookup: 10, prompt: 8, generation: 0, features: 15, speed: 22 };
   const fixture = { runs, sparkindex_24: {
-    a: { total: 79.3, total_exact: 79.3333, deductions: { vision: 0.666667 }, is_current_best: false },
-    b: { total: 80, total_exact: 80, deductions: {}, is_current_best: true },
+    a: { pillars, total: 79.3, total_exact: 79.3333, deductions: { vision: 0.666667 }, is_current_best: false },
+    b: { pillars, total: 80, total_exact: 80, deductions: {}, is_current_best: true },
   } };
   const stable = loadBoard(fixture), preview = loadBoard(fixture, true);
   const state = readBoard("?model=M-1", preview);
@@ -731,4 +732,16 @@ test("SparkIndex 2.4 uses its own representatives in the board, feed and picks",
   assert.equal(stable.byId.get("a").index, 80);
   assert.equal(stable.groups[0].engines[0].id, "a");
   assert.equal(readBoard("?run=a", preview).older, true);
+});
+
+test("revised preview shows six independent components, reconciled for every row", () => {
+  const preview = loadBoard(data, true);
+  for (const e of preview.byId.values()) {
+    const parts = details(preview, e).points;
+    assert.deepEqual(parts.map((p) => p.max), [25, 10, 8, 12, 15, 30]);
+    assert.ok(parts.every((p) => p.share >= 0 && p.share <= 1));
+    assert.ok(Math.abs(parts.reduce((sum, p) => sum + p.share * p.max, 0) - e.exact) < 0.001);
+    if (!e.preview.measured_decode) assert.equal(e.preview.pillars.generation, 0);
+    assert.equal(e.raw, board.byId.get(e.id).index);
+  }
 });
