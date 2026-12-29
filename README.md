@@ -157,6 +157,8 @@ Schema 8 exposes `badges.native`, `badges.lossy` (yellow, red or null) and `badg
 
 The [revised preview](docs/protocol6.md) gives 25 points to correct work and output gates, 10 to retrieval, 8 to prompt fidelity, 12 to reviewed decode fidelity, 15 to feature coverage and 30 to speed. It accounts for the wait before streaming starts. A run without reviewed generation comparisons can earn up to 88. Missing prompt comparisons earn zero in their respective buckets. Historical feature disclosures stay grandfathered. The preview cannot certify lossless execution.
 
+You can [add decode fidelity to a published run](docs/protocol6.md#add-decode-fidelity-to-an-existing-run) without repeating the benchmark. The preview ranks by score, with zero points for each unverified load.
+
 The compiler finishes 2.3 before ranking the preview. The `sparkindex_24` map in the leaderboard JSON holds each run's preview breakdown and representative flag. The [backtest](docs/protocol6.md#historical-backtest) covers the transition from the earlier four-point adjustment discussed in [#242](https://github.com/Enntity/sparkmodelbench/pull/242).
 
 ### SparkIndex 2.3
