@@ -7,9 +7,9 @@ from pathlib import Path
 import subprocess
 
 if __package__:
-    from .sparkindex24 import adjusted
+    from .sparkindex24 import adjusted, rank_key
 else:
-    from sparkindex24 import adjusted
+    from sparkindex24 import adjusted, rank_key
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = "site/data/leaderboard.json"
@@ -20,12 +20,15 @@ def standings(runs, scores):
     for run in runs:
         key = tuple(run[k] for k in ("model_family", "tp_tier", "engine_family", "ranking_mode"))
         score = scores[run["id"]]
-        item = (score["total_exact"], run["date"], run["id"], score["total"])
+        item = (rank_key(score), run["date"], run["id"], score["total"])
         if key not in best or item > best[key]:
             best[key] = item
     if {v[2] for v in best.values()} != {k for k, v in scores.items() if v["is_current_best"]}:
         raise ValueError("stored representative differs from reranked results")
-    return {k: (v[2], v[3], 1 + sum(j[:2] == k[:2] and w[3] > v[3] for j, w in best.items()))
+    def displayed(item):
+        return item[0][0], item[3]  # reviewed tier, rounded score
+
+    return {k: (v[2], v[3], 1 + sum(j[:2] == k[:2] and displayed(w) > displayed(v) for j, w in best.items()))
             for k, v in best.items()}
 
 

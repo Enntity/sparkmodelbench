@@ -623,6 +623,19 @@ class SparkIndexPreviewTest(unittest.TestCase):
         self.assertFalse(preview["fast"]["is_current_best"])
         self.assertEqual(preview["fast"]["total"], 84)
 
+        # Even zero agreement is measured. A pending or one-load review cannot promote a run.
+        gen = dict(status="awaiting review", profiles={"1": dict(agreement=0), "4": dict(agreement=0)})
+        def compare():
+            scores = lb.preview_24(runs, registry, {"M": {}}, {"fast": {"generation": gen}, "full": {}})
+            self.assertEqual(json.dumps(runs), before)
+            self.assertEqual(scores["fast"]["total"], 84)
+            return scores["fast"]["is_current_best"]
+        self.assertFalse(compare())
+        gen["status"] = "reviewed"
+        self.assertTrue(compare())
+        gen["profiles"]["4"]["agreement"] = None
+        self.assertFalse(compare())
+
     def test_generation_review_binding_and_trace_divergence(self):
         from leaderboard import protocol6 as p6, sparkindex24
         class Client:
@@ -724,6 +737,37 @@ class SparkIndexPreviewTest(unittest.TestCase):
                 report = cli("-m", "leaderboard.protocol6", out, "--review")
                 self.assertIn('"agreement": 1.0', report)
                 self.assertIn('"awaiting review"', report)
+
+                # Merge a generation-only supplement into a Protocol 5 directory.
+                legacy, fresh = path / "legacy", path / "generation"
+                legacy.mkdir()
+                original = json.dumps(dict(model="test", appliance=meta, protocol=dict(version=5))).encode()
+                (legacy / "result.json").write_bytes(original)
+                entry = dict(id="legacy", build_revision=revision)
+                (legacy / "entry.json").write_text(json.dumps(entry))
+                command = ["run.py", "--protocol", "6", "--generation-only", "--model", "test",
+                           "--base-url", url, "--metadata", path/"meta.json", "--execution", path/"execution.json",
+                           "--supplement-result", legacy/"result.json", "--out", fresh, "--build-revision"]
+                wrong = subprocess.run([sys.executable, *command, "b"*40], cwd=p6.ROOT,
+                                       text=True, capture_output=True, timeout=10)
+                self.assertIn("must match the original build revision", wrong.stderr)
+                self.assertFalse(fresh.exists())
+                cli(*command, revision)
+                self.assertEqual(list(fresh.iterdir()), [fresh/"generation.json"])
+                (fresh/"generation.json").rename(legacy/"generation.json")
+                prior = json.loads(original)
+                def status(reviews):
+                    return p6.assess(legacy, original, entry, prior, reviews)
+                self.assertEqual(status({})["status"], "awaiting reference")
+                cli("-m", "leaderboard.protocol6", legacy, "--base-url", url,
+                    "--model", "reference", "--revision", "reference-fixture")
+                pending = status({})
+                verified = status({"legacy": pending["review_key"]})
+                self.assertEqual(verified["status"], "reviewed")
+                self.assertEqual([p["agreement"] for p in verified["profiles"].values()], [1, 1])
+                self.assertEqual((legacy/"result.json").read_bytes(), original)
+                with self.assertRaisesRegex(ValueError, "match result and build"):
+                    p6.assess(legacy, original + b" ", entry, prior, {})
             finally:
                 server.shutdown()
                 thread.join()

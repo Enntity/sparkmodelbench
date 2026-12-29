@@ -747,7 +747,7 @@ def load_and_validate_run(run_dir: Path, require_attempts=False):
     return compiled, errors
 
 
-def rank_families(runs, registry, require_families=False):
+def rank_families(runs, registry, require_families=False, *, score_key=lambda s: s["total_exact"]):
     """Apply board policy after scoring. Entry metadata cannot create a mode."""
     packages = registry["packages"]
     split = set(registry["precision_modes"])
@@ -768,7 +768,7 @@ def rank_families(runs, registry, require_families=False):
         key = run["model_family"], run["tp_tier"], family, mode
         groups.setdefault(key, []).append(run)
     for peers in groups.values():
-        winner = max(peers, key=lambda r: (r["composite"]["total_exact"], r["date"], r["id"]))
+        winner = max(peers, key=lambda r: (score_key(r["composite"]), r["date"], r["id"]))
         for run in peers:
             run.update(is_current_best=run is winner, history_count=len(peers) - 1,
                        superseded_by=None if run is winner else winner["id"])
@@ -778,7 +778,7 @@ def preview_24(runs, registry, anchors, evidence):
     """Rerank copies only after all 2.3 references and scores are final."""
     candidates = [dict(r, composite=sparkindex24.adjusted(r, anchors[r["model_family"]], evidence[r["id"]]))
                   for r in runs]
-    rank_families(candidates, registry)
+    rank_families(candidates, registry, score_key=sparkindex24.rank_key)
     return {r["id"]: {**r["composite"], "is_current_best": r["is_current_best"]}
             for r in candidates}
 

@@ -4,6 +4,11 @@ import math
 from statistics import median
 
 
+def rank_key(score):
+    """Both reviewed loads take priority, even when measured agreement is zero."""
+    return score.get("measured_decode") == 2, score["total_exact"]
+
+
 def coverage(run):
     profile = run["capabilities"]
     costs = {k: 3 for k in ("vision", "tools", "reasoning")
