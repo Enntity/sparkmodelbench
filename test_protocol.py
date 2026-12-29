@@ -219,7 +219,7 @@ class ProtocolTest(unittest.TestCase):
     def test_protocol_defaults_include_quality_12_fidelity_and_needles(self):
         root = Path(__file__).resolve().parent
         plan = json.loads((root / "protocol.json").read_text())
-        self.assertEqual(plan["version"], 5)
+        self.assertEqual(plan["version"], 6)
         self.assertEqual(plan["task_output_cap"], 16384)
         self.assertEqual(len(plan["quality_tasks"]), 12)
         self.assertNotIn("arkade-add", plan["quality_tasks"])
@@ -571,37 +571,170 @@ class ProtocolTest(unittest.TestCase):
 
 
 class SparkIndexPreviewTest(unittest.TestCase):
+    def fixture(self):
+        return dict(metrics=dict(quality=dict(passed=12), fidelity=dict(
+            supported=True, short_delta_nll=0, short_tokens=100, long_32k_delta_nll=0,
+            long_32k_tokens=100, long_32k_status="verified"),
+            c4=dict(median_wall_s=10, max_gap_s=1,
+                    rounds=[dict(round=str(i), ttfts_s=[1]*4, complete=True) for i in range(3)])),
+            capabilities=dict(features={}, context=1048576), context_limit=1048576,
+            composite=dict(pillars=dict(prefill=15, decode=12, concurrency=8),
+                           subscores=dict(decode_gates=5, task_speed=4, needles=12)))
+
     def test_deductions_and_context_boundaries(self):
-        from leaderboard.sparkindex24 import adjusted
-
-        def score(limit=1048576, native=1048576, **features):
-            return adjusted(dict(composite=dict(total=80, total_exact=80.0123),
-                                 context_limit=limit, capabilities=dict(context=native, features=features)))
-
+        from leaderboard.sparkindex24 import coverage
+        def costs(limit, native=1048576, **features):
+            return coverage(dict(context_limit=limit, capabilities=dict(context=native, features=features)))
         for limit, native in [(None, 1048576), (0, 1048576), (262144, 0), (1048576, 262144)]:
-            self.assertEqual(score(limit, native, tools="reported", reasoning="unverified",
-                                   video="disabled")["deductions"], {})
-        self.assertEqual(score(524288)["total_exact"], 79.3456)
-        self.assertEqual(score(270336, vision="disabled")["total_exact"], 78.0419)
-        self.assertEqual(score(131072), score(65536))
-        self.assertEqual(score(131072, 2097152, vision="disabled", tools="unsupported",
-                               reasoning="limited")["total_exact"], 76.0123)
-        self.assertEqual(score(786432)["total_exact"], 79.7356)
+            self.assertEqual(costs(limit, native, tools="reported", reasoning="unverified", video="disabled"), {})
+        self.assertEqual(costs(524288), {"context": 2})
+        self.assertAlmostEqual(costs(270336)["context"], 3.911212, places=5)
+        self.assertEqual(costs(131072), costs(65536))
+        self.assertEqual(sum(costs(131072, 2097152, vision="disabled", tools="unsupported",
+                                   reasoning="limited").values()), 15)
+
+    def test_missing_evidence_and_staggered_wait(self):
+        from leaderboard.sparkindex24 import adjusted
+        r = self.fixture()
+        self.assertEqual(adjusted(r, {}, {})["total"], 88)
+        for row in r["metrics"]["c4"]["rounds"]:
+            row["ttfts_s"] = [6, 5, 4, 3]
+        self.assertLess(adjusted(r, {}, {})["total"], 87)
+        r["metrics"]["c4"] = None
+        self.assertEqual(adjusted(r, {}, {})["total"], 78)
+        r["metrics"]["fidelity"]["short_non_finite"] = 1
+        self.assertEqual(adjusted(r, {}, {})["total"], 74)
+        r["metrics"]["fidelity"] = None
+        self.assertEqual(adjusted(r, {}, {})["total"], 70)
 
     def test_reselect_without_changing_references(self):
         from leaderboard import build as lb
         registry = {"packages": {"p": "engine"}, "precision_modes": []}
-        runs = [dict(id=name, package="p", model_family="M", tp_tier="tp1", date="2026-12-27",
-                     context_limit=limit, capabilities=dict(features={}, context=1048576),
-                     composite=dict(total=score, total_exact=score), is_current_best=name == "fast")
-                for name, limit, score in [("fast", 262144, 82), ("full", 1048576, 81)]]
+        runs = [dict(self.fixture(), id=name, package="p", model_family="M", tp_tier="tp1",
+                     date="2026-12-27", context_limit=limit, is_current_best=name == "fast")
+                for name, limit in [("fast", 262144), ("full", 1048576)]]
+        for r, score in zip(runs, [82, 81]):
+            r["composite"]["total_exact"] = score
         lb.rank_families(runs, registry)
         before = json.dumps(runs)
-        preview = lb.preview_24(runs, registry)
+        preview = lb.preview_24(runs, registry, {"M": {}}, {"fast": {}, "full": {}})
         self.assertEqual(json.dumps(runs), before)
         self.assertTrue(preview["full"]["is_current_best"])
         self.assertFalse(preview["fast"]["is_current_best"])
-        self.assertEqual(preview["fast"]["total"], 80.7)
+        self.assertEqual(preview["fast"]["total"], 84)
+
+    def test_generation_review_binding_and_trace_divergence(self):
+        from leaderboard import protocol6 as p6, sparkindex24
+        class Client:
+            def json(self, path, body):
+                time.sleep(0.01)  # keep the concurrent fixture in flight
+                if path != "/v1/chat/completions" or body.get("echo"):
+                    raise ValueError("expected ordinary generation")
+                count = body["max_tokens"]
+                token = dict(bytes=[97], logprob=-0.1, top_logprobs=[])
+                return dict(choices=[dict(message=dict(content="a"*count), finish_reason="length",
+                                          logprobs=dict(content=[token]*count))])
+
+        profile = dict.fromkeys(p6.FIELDS, "fixture")
+        entry = dict(id="example", build_revision="a"*40)
+        result = dict(model="candidate", protocol=dict(version=6), execution=profile)
+        raw = json.dumps(result).encode()
+        receipt = p6.candidate(Client(), raw, entry["build_revision"], profile)
+        data = receipt["generation"]
+        ref = p6.capture(Client(), "reference", data["nonce"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            def save():
+                (path / "generation.json").write_text(json.dumps(receipt))
+                (path / "generation_reference.json").write_text(json.dumps(
+                    dict(revision="pinned", candidate=p6.digest(receipt), generation=ref)))
+            def assess(reviews):
+                return p6.assess(path, raw, entry, result, reviews)
+            def score(g):
+                return sparkindex24.adjusted(self.fixture(), {}, dict(generation=g))["total"]
+            save()
+            pending = assess({})
+            self.assertEqual(score(pending), 88)
+            approved = {"example": pending["review_key"]}
+            self.assertEqual(score(assess(approved)), 100)
+            # A good trace cannot rescue a different normal response.
+            data["rows"][0]["responses"][0]["text"] = "b"*64
+            save()
+            with self.assertRaisesRegex(ValueError, "changed since review"):
+                assess(approved)
+            changed = assess({})["profiles"]["1"]
+            self.assertLess(changed["agreement"], 1)
+            self.assertLess(changed["trace_parity"], 1)
+            ref["rows"][0]["responses"][0]["text"] = "c"*64
+            save()
+            self.assertIsNone(assess({})["profiles"]["1"]["agreement"])
+            data["rows"][0]["responses"][0]["request"] = "altered"
+            save()
+            with self.assertRaisesRegex(ValueError, "invalid generation"):
+                assess({})
+
+    def test_protocol6_cli_candidate_and_independent_reference(self):
+        from leaderboard import capabilities, protocol6 as p6
+        class Endpoint(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                count = body["max_tokens"]
+                choice = dict(message=dict(content="x"*count), finish_reason="length")
+                if body.get("logprobs"):
+                    choice["logprobs"] = dict(content=[dict(bytes=[120], logprob=0, top_logprobs=[])]*count)
+                time.sleep(.025)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(dict(choices=[choice])).encode())
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            path = Path(tmp)
+            out = path / "out"
+            url = f"http://127.0.0.1:{server.server_port}"
+            meta = dict(hardware="test", topology="one", model="test", model_revision="1",
+                        quantisation="none", kv_cache_dtype="none", serving_engine="test",
+                        context_limit=32768, competing_traffic="none")
+            (path / "meta.json").write_text(json.dumps(meta))
+            (path / "execution.json").write_text(json.dumps(dict.fromkeys(p6.FIELDS, "fixture")))
+            revision = "a"*40
+            profile = "DeepSeek-V4.1-Flash"
+            skip = [a for k in capabilities.PROFILES[profile]["requires"]
+                    for a in ("--skip-feature", k)]
+            def cli(*args):
+                proc = subprocess.run([sys.executable, *args], cwd=p6.ROOT, text=True,
+                                      capture_output=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return proc.stdout
+            try:
+                cli("run.py", "--protocol", "6", "--model", "test", "--base-url", url,
+                    "--metadata", path/"meta.json", "--execution", path/"execution.json", "--out", out,
+                    "--capabilities", profile, "--build-revision", revision, "--lanes", "prefill", "--portable", *skip)
+                result = json.loads((out / "result.json").read_text())
+                self.assertEqual(result["protocol"]["version"], 6)
+                self.assertEqual(result["telemetry"]["scope"], "runner")
+                self.assertIn("generation.json", (out/"SHA256SUMS").read_text())
+                (out/"entry.json").write_text(json.dumps(dict(id="test", build_revision=revision)))
+                cli("-m", "leaderboard.protocol6", out, "--base-url", url,
+                    "--model", "reference", "--revision", "reference-fixture")
+                report = cli("-m", "leaderboard.protocol6", out, "--review")
+                self.assertIn('"agreement": 1.0', report)
+                self.assertIn('"awaiting review"', report)
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_remote_telemetry_and_profile(self):
+        from leaderboard import protocol6 as p6
+        monitor = p6.Monitor("https://remote.example")
+        monitor.start()
+        self.assertEqual(monitor.finish(), dict(scope="remote", samples=[]))
+        with self.assertRaises(ValueError):
+            p6.disclosure({"weights": "ok"})
 
 
 class FamilyRankingTest(unittest.TestCase):

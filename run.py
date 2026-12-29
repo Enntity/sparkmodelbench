@@ -6,11 +6,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
 
-from leaderboard import capabilities, decode5
+from leaderboard import capabilities, decode5, protocol6
 from card import render
 from fidelity import measure_fidelity
 from field_guide import capture
@@ -50,14 +51,26 @@ def main():
     p.add_argument("--build-revision", help="exact package commit or artifact digest for the capability receipt")
     p.add_argument("--skip-feature", action="append", default=[], help="omit an unavailable or separately tested probe")
     p.add_argument("--supplement-result", type=Path, help="only collect probes for an existing result, in a fresh output folder")
+    p.add_argument("--protocol", type=int, choices=(5, 6), default=5,
+                   help="6 collects matched generation evidence and execution disclosures")
+    p.add_argument("--execution", type=Path, help="Protocol 6 execution profile JSON")
     args = p.parse_args()
+    protocol = PLAN if args.protocol == 6 else json.loads((ROOT / "protocol5.json").read_text())
+    if args.protocol == 6:
+        if not (args.execution and args.capabilities and args.build_revision):
+            p.error("Protocol 6 requires --execution, --capabilities and --build-revision")
+        if not re.fullmatch(r"[a-fA-F0-9]{40}|sha256:[a-fA-F0-9]{64}", args.build_revision):
+            p.error("Protocol 6 requires an immutable commit or artifact digest")
+        settings = protocol6.disclosure(json.loads(args.execution.read_text()))
+    elif args.execution:
+        p.error("use --protocol 6 with --execution")
     if args.capabilities:
         if not args.build_revision or set(args.skip_feature) - set(capabilities.PROFILES[args.capabilities]["requires"]):
             p.error("supply --build-revision and skip only features in the profile")
     elif args.supplement_result or args.skip_feature or args.build_revision:
         p.error("specify --capabilities PROFILE")
     dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
-                                     "run.py", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
+                                     "run.py", "leaderboard/protocol6.py", "protocol5.json", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
                                      "fidelity.py", "needles.py", "fidelity_corpus.json"])
     if dirty:
         p.error("commit changes to measured workload files before starting a run")
@@ -86,13 +99,19 @@ def main():
         out.mkdir(parents=True, exist_ok=False)
         write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
               raw, args.build_revision, args.skip_feature))
+        if args.protocol == 6:
+            write(out / "generation.json", protocol6.candidate(client, raw, args.build_revision, settings))
         return 0
     out.mkdir(parents=True, exist_ok=False)
     trial = args.trial or secrets.token_hex(12)
-    result = {"suite": revision(ROOT), "protocol": PLAN, "upstreams": pins,
+    result = {"suite": revision(ROOT), "protocol": protocol, "upstreams": pins,
               "model": args.model, "appliance": meta, "trial": trial,
               "comparison_id": args.comparison_id, "effort": args.effort, "portable": args.portable,
               "requested": args.lanes, "lanes": {}, "errors": {}}
+    if args.protocol == 6:
+        result["execution"] = settings
+        monitor = protocol6.Monitor(base)
+        monitor.start()
     summary = out / "result.json"
     write(summary, result)
     for lane in args.lanes:
@@ -187,6 +206,10 @@ def main():
             result["errors"][lane] = str(exc)
             print(f"{lane} failed: {exc}", file=sys.stderr, flush=True)
         write(summary, result)
+    if args.protocol == 6:
+        result["telemetry"] = monitor.finish()
+        write(summary, result)
+        write(out / "generation.json", protocol6.candidate(client, summary.read_bytes(), args.build_revision, settings))
     if args.capabilities:
         write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
               summary.read_bytes(), args.build_revision, args.skip_feature))
