@@ -6,11 +6,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
 
-from leaderboard import capabilities, decode5
+from leaderboard import capabilities, decode5, protocol6
 from card import render
 from fidelity import measure_fidelity
 from field_guide import capture
@@ -50,14 +51,26 @@ def main():
     p.add_argument("--build-revision", help="exact package commit or artifact digest for the capability receipt")
     p.add_argument("--skip-feature", action="append", default=[], help="omit an unavailable or separately tested probe")
     p.add_argument("--supplement-result", type=Path, help="only collect probes for an existing result, in a fresh output folder")
+    p.add_argument("--protocol", type=int, choices=(5, 6), default=5,
+                   help="6 collects matched generation evidence and execution disclosures")
+    p.add_argument("--execution", type=Path, help="Protocol 6 execution profile JSON")
     args = p.parse_args()
+    protocol = PLAN if args.protocol == 6 else json.loads((ROOT / "protocol5.json").read_text())
+    if args.protocol == 6:
+        if not (args.execution and args.capabilities and args.build_revision):
+            p.error("Protocol 6 requires --execution, --capabilities and --build-revision")
+        if not re.fullmatch(r"[a-fA-F0-9]{40}|sha256:[a-fA-F0-9]{64}", args.build_revision):
+            p.error("Protocol 6 requires an immutable commit or artifact digest")
+        settings = protocol6.disclosure(json.loads(args.execution.read_text()))
+    elif args.execution:
+        p.error("use --protocol 6 with --execution")
     if args.capabilities:
         if not args.build_revision or set(args.skip_feature) - set(capabilities.PROFILES[args.capabilities]["requires"]):
             p.error("supply --build-revision and skip only features in the profile")
     elif args.supplement_result or args.skip_feature or args.build_revision:
         p.error("specify --capabilities PROFILE")
     dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
-                                     "run.py", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
+                                     "run.py", "leaderboard/protocol6.py", "protocol5.json", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
                                      "fidelity.py", "needles.py", "fidelity_corpus.json"])
     if dirty:
         p.error("commit changes to measured workload files before starting a run")
@@ -86,13 +99,19 @@ def main():
         out.mkdir(parents=True, exist_ok=False)
         write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
               raw, args.build_revision, args.skip_feature))
+        if args.protocol == 6:
+            write(out / "generation.json", protocol6.candidate(client, raw, args.build_revision, settings))
         return 0
     out.mkdir(parents=True, exist_ok=False)
     trial = args.trial or secrets.token_hex(12)
-    result = {"suite": revision(ROOT), "protocol": PLAN, "upstreams": pins,
+    result = {"suite": revision(ROOT), "protocol": protocol, "upstreams": pins,
               "model": args.model, "appliance": meta, "trial": trial,
               "comparison_id": args.comparison_id, "effort": args.effort, "portable": args.portable,
               "requested": args.lanes, "lanes": {}, "errors": {}}
+    if args.protocol == 6:
+        result["execution"] = settings
+        monitor = protocol6.Monitor(base)
+        monitor.start()
     summary = out / "result.json"
     write(summary, result)
     for lane in args.lanes:
@@ -105,7 +124,7 @@ def main():
                     print("Review repeated answers:", raw["duplicate_outputs"], file=sys.stderr)
             elif lane == "prefill":
                 curve = result["lanes"][lane] = {}
-                for depth in PLAN["prefill_depths"]:
+                for depth in protocol["prefill_depths"]:
                     if args.portable:
                         curve[depth] = {"skip": "chat-only mode; RigMark exact prefill requires token-ID completions"}
                         continue
@@ -113,7 +132,7 @@ def main():
                         curve[depth] = {"skip": "context limit including output reserve"}
                         continue
                     record = bench.run_prefill(client, args.model, prompts, [depth],
-                                               PLAN["prefill_pairs"], args.comparison_id)[str(depth)]
+                                               protocol["prefill_pairs"], args.comparison_id)[str(depth)]
                     curve[depth] = {k: {"ttft_s": v["ttft_seconds"]["median"],
                                         "tokens_s": v["effective_prefill_tokens_per_second"]["median"],
                                         "cached_tokens": [r["cached_prompt_tokens"] for r in v["runs"]]}
@@ -121,7 +140,7 @@ def main():
                     write(out / f"prefill-{depth}.json", record)
                     write(summary, result)
             elif lane == "concurrency":
-                plan = PLAN["concurrency"]
+                plan = protocol["concurrency"]
                 extra = {} if args.effort == "default" else {"reasoning_effort": args.effort}
                 record = bench.run_concurrency(client, args.model, prompts, plan["levels"], plan["rounds"],
                                                plan["output"], plan["seed"], extra, plan["workload"],
@@ -136,8 +155,8 @@ def main():
             elif lane == "c4":
                 rounds = result["lanes"][lane] = {}
                 transport_errors = []
-                for i in range(PLAN["c4"]["repetitions"] + 1):
-                    record = capture(base, args.model, key, f"{trial}-{i}", PLAN["c4"], args.portable)
+                for i in range(protocol["c4"]["repetitions"] + 1):
+                    record = capture(base, args.model, key, f"{trial}-{i}", protocol["c4"], args.portable)
                     write(out / f"c4-{i}.json", record)
                     for r in record["requests"]:
                         if r.get("error") or not r["done"] or not r["usage"]:
@@ -151,7 +170,7 @@ def main():
                 if transport_errors:
                     raise RuntimeError("; ".join(transport_errors))
             elif lane == "fidelity":
-                plan = PLAN["fidelity"]
+                plan = protocol["fidelity"]
                 summary_fid, raw_fid = measure_fidelity(
                     base, args.model, key, ROOT / plan["corpus"],
                     meta.get("context_limit"), args.portable, plan)
@@ -160,14 +179,14 @@ def main():
             elif lane == "needles":
                 summary_ndl, raw_ndl = run_needles(
                     base, args.model, key, meta.get("context_limit"),
-                    args.effort, PLAN["needles"])
+                    args.effort, protocol["needles"])
                 write(out / "needles.json", raw_ndl)
                 result["lanes"][lane] = summary_ndl
             else:
                 cmd = [QUALITY / "rigmark", "quality", "run", "--model", args.model, "--endpoint",
-                       base + "/v1", "--output", out / "quality", "--seconds", str(PLAN["task_seconds"]),
-                       "--max-output-tokens", str(PLAN["task_output_cap"])]
-                for task in PLAN["quality_tasks"]:
+                       base + "/v1", "--output", out / "quality", "--seconds", str(protocol["task_seconds"]),
+                       "--max-output-tokens", str(protocol["task_output_cap"])]
+                for task in protocol["quality_tasks"]:
                     cmd.extend(["--task", task])
                 if args.effort != "default":
                     cmd.extend(["--reasoning-effort", args.effort])
@@ -175,7 +194,7 @@ def main():
                     cmd.extend(["--api-key-env", "OPENAI_API_KEY"])
                 subprocess.run(cmd, check=True)
                 tasks = result["lanes"][lane] = {}
-                for task in PLAN["quality_tasks"]:
+                for task in protocol["quality_tasks"]:
                     r = json.loads((out / "quality" / f"{args.model.replace('/', '-')}-{task}.json").read_text())
                     usage = [e.get("usage") or {} for e in r["events"]]
                     tasks[task] = {"passed": r["artefact_passed"], "finished": r["conversation_finished"],
@@ -187,6 +206,10 @@ def main():
             result["errors"][lane] = str(exc)
             print(f"{lane} failed: {exc}", file=sys.stderr, flush=True)
         write(summary, result)
+    if args.protocol == 6:
+        result["telemetry"] = monitor.finish()
+        write(summary, result)
+        write(out / "generation.json", protocol6.candidate(client, summary.read_bytes(), args.build_revision, settings))
     if args.capabilities:
         write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
               summary.read_bytes(), args.build_revision, args.skip_feature))

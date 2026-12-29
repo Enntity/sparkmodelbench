@@ -6,7 +6,7 @@
 
 # SparkModelBench
 
-**Ranked Protocol 5 is required for every new measurement.** SparkIndex 2.3 weights are unchanged. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
+**New submissions can use [Protocol 6](docs/protocol6.md) or ranked Protocol 5 during the preview.** SparkIndex 2.3 stays the default. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
 
 **[View the Public Leaderboard →](https://enntity.github.io/sparkmodelbench/)** · [What do the labels mean?](#serving-precision) · [How is quality scored?](#reading-quality-and-prompt-nll)
 
@@ -40,6 +40,8 @@ We pin `Enntity/rigmark-quality` until these changes land upstream:
 - `statement-redact` no longer depends on an undisclosed fact. Its hidden statements used an organisation ending in `CIC`, which neither the prompt nor the public example mentions. They now use `Ltd`, as the public example does. The visible-name check also no longer rejects a correct page because text recognition misread a row label.
 - The Go tasks report `gofmt` but do not fail on it. The prompts never ask for formatting, and the starter files are not formatted either.
 - A server that answers to `glm-5.3-flash` by that name is accepted. The grader previously required an NVIDIA checkpoint name and failed all 12 tasks.
+
+**[Protocol 6](docs/protocol6.md)** adds execution disclosures, runner telemetry and matched ordinary generation tests to the same ranked workloads. Select it with `--protocol 6 --execution execution.json --capabilities PROFILE --build-revision REVISION`. The compatibility default remains [Protocol 5](protocol5.json).
 
 **Protocol 5** varies all 15 interactive decode requests. Five different Go tasks, five engineering decisions and five JSON schemas and number ranges replace repeated tasks. A fresh random trial controls order and parameters. Supply the same fresh `--trial` for matched runs. The sampling seed, temperature, effort defaults, output cap, medians, completion gates and SparkIndex 2.3 weights stay the same. Code and prose gates check visible completion. Structured answers must contain exactly 50 objects with the requested integer keys, sequence and squares. The runner records the trial in `result.json` and requests, outputs, timing and duplicate flags in `rigmark.json`. Compare across protocol generations with care, especially when an engine reuses earlier output. [Admission and optimization rules](SUBMISSIONS.md#protocol-5-cutoff).
 
@@ -153,15 +155,9 @@ Schema 8 exposes `badges.native`, `badges.lossy` (yellow, red or null) and `badg
 
 [Preview 2.4](https://enntity.github.io/sparkmodelbench/?score=2.4) or select **2.4 preview** on the leaderboard. SparkIndex 2.3 remains the default. Shared links preserve the version. Open a row to see the raw score, itemized deductions, capability evidence and adjusted score.
 
-The compiler first completes 2.3 with its usual references. For each run it then subtracts up to four points from the published 2.3 `total_exact`. The deductions reflect the configuration that actually ran.
+The [revised preview](docs/protocol6.md) gives 25 points to correct work and output gates, 10 to retrieval, 8 to prompt fidelity, 12 to reviewed decode fidelity, 15 to feature coverage and 30 to speed. It accounts for the wait before streaming starts. A run without reviewed generation comparisons can earn up to 88. Missing prompt comparisons earn zero in their respective buckets. Historical feature disclosures stay grandfathered. The preview cannot certify lossless execution.
 
-- A confirmed restriction on vision, tools or reasoning costs ⅔ point per applicable feature. Two restrictions equal one of the 12 task checks worth 16 points together.
-- For known positive native and configured context windows, subtract `(2/3) × clamp(log2(native / max(limit, 131072)), 0, 3)`. A 1M model served at 256K loses 1⅓ points. The 128K floor limits overlap with scored retrieval and prefill depths.
-- Missing evidence, inconclusive checks, clocks and telemetry cost zero. Prediction drift is already reflected in NLL.
-
-Scores stop at zero. The compiler uses unrounded deductions, publishes four decimal places for ranking and one for display, and applies the same family selection and tie rules separately to each version. The six bars still show the raw pillars. The optional `sparkindex_24` map in the leaderboard JSON is keyed by run ID. All default scores and references stay in their existing fields.
-
-Thanks to [bertholomus for the reproduction work and scoring design in #242](https://github.com/Enntity/sparkmodelbench/pull/242). See the [maintainer decision and backtest](https://github.com/Enntity/sparkmodelbench/pull/242#issuecomment-8169528658).
+The compiler finishes 2.3 before ranking the preview. The `sparkindex_24` map in the leaderboard JSON holds each run's preview breakdown and representative flag. The [backtest](docs/protocol6.md#historical-backtest) covers the transition from the earlier four-point adjustment discussed in [#242](https://github.com/Enntity/sparkmodelbench/pull/242).
 
 ### SparkIndex 2.3
 

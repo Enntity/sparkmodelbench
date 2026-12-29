@@ -1,6 +1,6 @@
 # SparkModelBench submission rules
 
-**Ranked Protocol 5 is required for every new measurement.** SparkIndex 2.3 weights are unchanged. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
+**New submissions can use [Protocol 6](docs/protocol6.md) or ranked Protocol 5 during the preview.** SparkIndex 2.3 stays the default. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
 
 ## Protocol 5 cutoff
 
@@ -20,6 +20,10 @@ We compare **the serving build people can run**. We welcome original engines, fo
 3. **Show the lineage.** Keep a stable package identifier. Name the package publisher separately from the upstream engine and author or project. Identify the engine revision, forks, patches and their sources in the public recipe. Credit reused work, respect licenses and describe your own contribution accurately. Packaging and configuration are valid contributions. An engine change needs a distinct, clearly identified run.
 4. **Disclose anything that changes the comparison.** Include hardware and topology, GPU clock policy, checkpoint and revision, target and cache precision, quantization, expert trimming, drafting, sampling overrides, thinking limits, cache policy and any difference between prompt scoring and generation. Record failed or incomplete lanes and known repeatability problems. Prompt NLL cannot validate a change that only runs during decode.
 5. **Preserve the evidence.** Use the [current protocol](README.md) and its pinned tools. Add a new directory under `leaderboard/runs/<unique-slug>/`. Include the original `result.json`, `entry.json`, run card and supporting raw receipts, including any concurrency sweep, fidelity data and checksum manifest produced. Keep original results intact. Never replace earlier measurements, mix builds across lanes, hand-edit a score or delete failed tasks. Explain corrections in the metadata. Keep secrets and personal information out of the bundle.
+
+## Protocol 6 evidence
+
+Follow the [capture and review guide](docs/protocol6.md). Keep the existing ranked bundle, all four raw C4 files when run, and `generation.json`. Use the same configuration throughout. Disclose execution changes in the [execution profile](execution.example.json). A partial reference, unsupported API or unstable reference can leave a load unscored. Reference comparisons require separate maintainer review. Never edit `leaderboard/generation_reviews.json` to approve your own submission. Historical runs may submit generation evidence separately after establishing identical configuration and build.
 
 ## Engine families and ranking
 
@@ -55,7 +59,7 @@ Add these fields alongside the [precision and hardware metadata](README.md#submi
 
 ## Feature support
 
-**All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Official weights** independently requires the model maker’s own release, [run unmodified](README.md#serving-precision). Somebody else’s quant shows its publisher and ranks under All engines. A build can qualify for either, both or neither. Always disclose missing features, including on official weights. All engines and Official weights each rank the best qualifying run per engine family and approved mode within a model and hardware tier. These checks leave the default SparkIndex 2.3 rankings unchanged. The [2.4 preview](README.md#sparkindex-24-preview) deducts points only for confirmed restrictions.
+**All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Official weights** independently requires the model maker’s own release, [run unmodified](README.md#serving-precision). Somebody else’s quant shows its publisher and ranks under All engines. A build can qualify for either, both or neither. Always disclose missing features, including on official weights. All engines and Official weights each rank the best qualifying run per engine family and approved mode within a model and hardware tier. These checks leave the default SparkIndex 2.3 rankings unchanged. Only confirmed restrictions reduce the feature component of the [2.4 preview](README.md#sparkindex-24-preview).
 
 Add a `capabilities` object to every new entry. Include every key in the model’s [reference profile](leaderboard/capability_profiles.json). For example, a NemoChonk Nano build with vision turned off and a shorter context window could declare
 

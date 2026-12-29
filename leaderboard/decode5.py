@@ -132,8 +132,9 @@ def measure(result, client=None, receipt=None):
 
 
 def validate(path, result):
-    if result.get("experimental") or result.get("protocol") != json.loads((ROOT / "protocol.json").read_text()):
-        raise ValueError("expected ranked Protocol 5, not a preview or modified plan")
+    plans = [json.loads((ROOT / name).read_text()) for name in ("protocol5.json", "protocol.json")]
+    if result.get("experimental") or result.get("protocol") not in plans:
+        raise ValueError("expected ranked Protocol 5 or 6, not a preview or modified plan")
     raw = json.loads((path / "rigmark.json").read_text(), object_pairs_hook=unique)
     expected, summary = measure(result, receipt=raw)
     if raw != expected or result["lanes"]["decode"] != summary:

@@ -12,9 +12,9 @@ import subprocess
 import sys
 
 if __package__:
-    from . import build_access, capabilities, policy, decode5, sparkindex24
+    from . import build_access, capabilities, policy, decode5, sparkindex24, protocol6
 else:
-    import build_access, capabilities, policy, decode5, sparkindex24
+    import build_access, capabilities, policy, decode5, sparkindex24, protocol6
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORICAL = json.loads((ROOT / "leaderboard/pre5_results.json").read_text())
@@ -398,7 +398,7 @@ def load_and_validate_run(run_dir: Path, require_attempts=False):
         try:
             decode5.validate(run_dir, result)
         except (KeyError, IndexError, TypeError, ValueError, OSError, OverflowError) as exc:
-            return None, [f"{run_dir.name}: ranked Protocol 5 required ({exc})"]
+            return None, [f"{run_dir.name}: ranked Protocol 5 or 6 required ({exc})"]
 
     for field in REQUIRED_ENTRY_FIELDS:
         if not entry.get(field):
@@ -690,10 +690,15 @@ def load_and_validate_run(run_dir: Path, require_attempts=False):
 
     try:
         support = capabilities.assess(run_dir, entry, result, result_bytes, build_info["build_access"] != "public",
-                                      gates_passed, require_attempts)
+                                      gates_passed, require_attempts or result["protocol"]["version"] == 6)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         return None, [f"{run_dir.name}: {exc}"]
+    try:
+        evidence = protocol6.evidence(run_dir, result_bytes, entry, result)
+    except (TypeError, ValueError, KeyError, AttributeError, OSError, OverflowError) as exc:
+        return None, [f"{run_dir.name}: generation evidence: {exc}"]
     compiled = {
+        "_evidence": evidence,
         "capabilities": support,
         "id": entry["id"],
         "receipt_lines": receipt_lines(entry_text, result_text),
@@ -769,9 +774,10 @@ def rank_families(runs, registry, require_families=False):
                        superseded_by=None if run is winner else winner["id"])
 
 
-def preview_24(runs, registry):
+def preview_24(runs, registry, anchors, evidence):
     """Rerank copies only after all 2.3 references and scores are final."""
-    candidates = [dict(r, composite=sparkindex24.adjusted(r)) for r in runs]
+    candidates = [dict(r, composite=sparkindex24.adjusted(r, anchors[r["model_family"]], evidence[r["id"]]))
+                  for r in runs]
     rank_families(candidates, registry)
     return {r["id"]: {**r["composite"], "is_current_best": r["is_current_best"]}
             for r in candidates}
@@ -900,6 +906,7 @@ def build(check_only=False, require_families=False, evidence_since=None):
         match[1]: number for number, line in enumerate(reference_text.splitlines(), 1)
         if (match := re.match(r'^\s*"([^"]+)"\s*:\s*\{', line)) and match[1] in fidelity_anchors
     }
+    evidence = {r["id"]: r.pop("_evidence") for r in runs}
     payload = {
         "schema_version": 8,
         "badge_thresholds": {"yellow_above": policy.NLL_TOLERANCE, "red_above": policy.NLL_RED},
@@ -915,7 +922,7 @@ def build(check_only=False, require_families=False, evidence_since=None):
         "model_families": families,
         "hardware_groups": hardware_groups,
         "runs": runs,
-        "sparkindex_24": preview_24(runs, registry),
+        "sparkindex_24": preview_24(runs, registry, family_anchors, evidence),
     }
 
     reports = []
