@@ -72,6 +72,8 @@ class AnswerTest(unittest.TestCase):
             verify_answers.verify(self.folder, Endpoint())
         data = self.assess()
         self.assertEqual(data["status"], "awaiting review")
+        self.assertEqual(data["candidate_file"], "answers.json")
+        self.assertEqual(data["readiness"]["1"]["incomplete"], [])
         r.REVIEWS[self.entry["id"]] = data["review_key"]
         self.assertEqual(self.assess()["status"], "reviewed")
         self.assertEqual([v["agreement"] for v in data["profiles"].values()], [1, 1])
@@ -100,6 +102,13 @@ class AnswerTest(unittest.TestCase):
         answers = p6.answer_candidate(Endpoint(), self.raw, self.entry["build_revision"], r.INK)
         p6.save_answers(self.folder, answers, "generation.json")
         self.assertEqual(self.assess()["profiles"]["1"]["agreement"], 1)
+        self.assertEqual(self.assess()["candidate_file"], "generation.json")
+        for row in answers["rows"][2:]:
+            row["responses"][4].update(finish="length", text="")
+        (self.folder / "generation.json").write_text(json.dumps(answers))
+        self.assertEqual(self.assess()["readiness"]["4"]["incomplete"],
+                         ["ordered lookup (token limit, both passes)"])
+        self.assertIsNone(self.assess()["profiles"]["4"]["agreement"])
         self.raw += b" "
         with self.assertRaisesRegex(ValueError, "match"):
             self.assess()
