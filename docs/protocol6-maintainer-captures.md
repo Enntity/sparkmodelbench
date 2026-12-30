@@ -56,3 +56,9 @@ We used vLLM 0.36.0, image `vllm/vllm-openai@sha256:9007d5ec6d68eaa46ce396b0c69f
 * **Inkling** used `thinkingmachines/Inkling-2-Mini@b85c3cfa615fc413cc9af3379f491b963f3b586a` with its published NVFP4/MXFP8 weights, the inkling reasoning parser, default template reasoning effort 0.0, 16,384 maximum tokens and 0.84 GPU memory utilization. All 48 reference responses used their budgets for reasoning and returned no visible answer.
 
 These loads remain unmeasured. The zero points reflect insufficient reference evidence. Repeating the candidate run cannot make the reference stable.
+
+### NemoChonk reference compatibility
+
+We tested the original `mistralai/NemoChonk-Nano-95B-A7B-Preview@001e8a39c5a0559a4da5683056bcc5547f0a2a18` weights with vLLM `0.36.0rc1.dev1139+g17d1fbeb2`, image `vllm/vllm-openai@sha256:44256a3158975a59cb083484ec24f18aefdac2e1ee7e31a2ae3b123e9fac75b1`. We used the Mistral tokenizer, config, load format and reasoning parser with a 16,384 token limit and 0.84 GPU memory utilization.
+
+The compatibility check failed before reference collection. The native tokenizer rejected `chat_template_kwargs` with HTTP 400. A separate diagnostic with `reasoning_effort=none` also returned 400. The checkpoint accepts low, high or max. At low effort, both an ordinary call and a traced call spent all 64 tokens on reasoning. Substituting low effort would change the request. We excluded those diagnostics from scoring. The eligible Tortoise and SparkChonk responses remain available for a compatible independent reference.
