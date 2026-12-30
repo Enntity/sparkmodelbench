@@ -1,0 +1,807 @@
+{
+  "trial": "a43b77f7629f5759115e09bb",
+  "decode": {
+    "code": {
+      "runs": [
+        {
+          "prompt_tokens": 151,
+          "completion_tokens": 2437,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.271067,
+          "time_to_first_visible_seconds": 9.110717,
+          "time_to_last_output_seconds": 25.580223,
+          "decode_seconds": 25.309156,
+          "decode_tokens_per_second": 96.25,
+          "measured_sse_events": 569,
+          "wall_seconds": 25.580389,
+          "response_tail_seconds": 0.000166,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "```go counter.go\npackage counter\n\nimport (\n\t\"errors\"\n\t\"sync\"\n\t\"time\"\n)\n\n// Clock returns the current time.\ntype Clock func() time.Time\n\n// Counter is a concurrency-safe rolling event counter.\n// Events are retained for exactly Window; an event at exactly\n// now-Window is excluded (lower bound is exclusive).\ntype Counter struct {\n\tmu    sync.Mutex\n\twindow time.Duration\n\tclock Clock\n\tevents []time.Time\n}\n\n// New validates window and clock and returns a Counter.\nfunc New(window time.Duration, clock Clock) (*Counter, error) {\n\tif window <= 0 {\n\t\treturn nil, errors.New(\"counter: window must be positive\")\n\t}\n\tif clock == nil {\n\t\treturn nil, errors.New(\"counter: clock must not be nil\")\n\t}\n\treturn &Counter{window: window, clock: clock}, nil\n}\n\n// Add records one event at the current time.\nfunc (c *Counter) Add() {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\tnow := c.clock()\n\tc.pruneLocked(now)\n\tc.events = append(c.events, now)\n}\n\n// Count returns the number of events within the current window.\nfunc (c *Counter) Count() int {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\tc.pruneLocked(c.clock())\n\treturn len(c.events)\n}\n\nfunc (c *Counter) pruneLocked(now time.Time) {\n\tcutoff := now.Add(-c.window)\n\ti := 0\n\tfor i < len(c.events) && !c.events[i].After(cutoff) {\n\t\ti++\n\t}\n\tif i > 0 {\n\t\tc.events = append([]time.Time(nil), c.events[i:]...)\n\t}\n}\n```\n\n```go counter_test.go\npackage counter\n\nimport (\n\t\"sync\"\n\t\"testing\"\n\t\"time\"\n)\n\ntype fakeClock struct {\n\tmu sync.Mutex\n\tt  time.Time\n}\n\nfunc newFakeClock(t time.Time) *fakeClock { return &fakeClock{t: t} }\n\nfunc (f *fakeClock) Now() time.Time {\n\tf.mu.Lock()\n\tdefer f.mu.Unlock()\n\treturn f.t\n}\n\nfunc (f *fakeClock) Advance(d time.Duration) {\n\tf.mu.Lock()\n\tdefer f.mu.Unlock()\n\tf.t = f.t.Add(d)\n}\n\nfunc TestNewValidation(t *testing.T) {\n\tfc := newFakeClock(time.Unix(0, 0))\n\ttests := []struct {\n\t\tname   string\n\t\twindow time.Duration\n\t\tclock  Clock\n\t\twantErr bool\n\t}{\n\t\t{\"zero window\", 0, fc.Now, true},\n\t\t{\"negative window\", -time.Second, fc.Now, true},\n\t\t{\"nil clock\", time.Second, nil, true},\n\t\t{\"valid\", time.Second, fc.Now, false},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) {\n\t\t\tc, err := New(tt.window, tt.clock)\n\t\t\tif tt.wantErr && err == nil {\n\t\t\t\tt.Fatal(\"expected error\")\n\t\t\t}\n\t\t\tif !tt.wantErr && (err != nil || c == nil) {\n\t\t\t\tt.Fatalf(\"unexpected result: err=%v c=%v\", err, c)\n\t\t\t}\n\t\t})\n\t}\n}\n\nfunc TestRollingWindow(t *testing.T) {\n\tstart := time.Unix(1_700_000_000, 0)\n\ttests := []struct {\n\t\tname string\n\t\tsteps []struct {\n\t\t\tadvance time.Duration\n\t\t\tadd     bool\n\t\t}\n\t\twant int\n\t}{\n\t\t{\n\t\t\tname: \"events within window\",\n\t\t\tsteps: []struct {\n\t\t\t\tadvance time.Duration\n\t\t\t\tadd     bool\n\t\t\t}{\n\t\t\t\t{0, true}, {10 * time.Second, true}, {10 * time.Second, false},\n\t\t\t},\n\t\t\twant: 2,\n\t\t},\n\t\t{\n\t\t\tname: \"old events expire\",\n\t\t\tsteps: []struct {\n\t\t\t\tadvance time.Duration\n\t\t\t\tadd     bool\n\t\t\t}{\n\t\t\t\t{0, true}, {60 * time.Second, false},\n\t\t\t},\n\t\t\twant: 0,\n\t\t},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) {\n\t\t\tfc := newFakeClock(start)\n\t\t\tc, err := New(50*time.Second, fc.Now)\n\t\t\tif err != nil {\n\t\t\t\tt.Fatal(err)\n\t\t\t}\n\t\t\tfor _, s := range tt.steps {\n\t\t\t\tfc.Advance(s.advance)\n\t\t\t\tif s.add {\n\t\t\t\t\tc.Add()\n\t\t\t\t}\n\t\t\t}\n\t\t\tif got := c.Count(); got != tt.want {\n\t\t\t\tt.Fatalf(\"Count() = %d, want %d\", got, tt.want)\n\t\t\t}\n\t\t})\n\t}\n}\n\nfunc TestBoundaryAt50Seconds(t *testing.T) {\n\tfc := newFakeClock(time.Unix(1_700_000_000, 0))\n\tc, err := New(50*time.Second, fc.Now)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tc.Add()\n\tfc.Advance(49*time.Second)\n\tif got := c.Count(); got != 1 {\n\t\tt.Fatalf(\"at 49s: Count() = %d, want 1\", got)\n\t}\n\tfc.Advance(1 * time.Second)\n\tif got := c.Count(); got != 0 {\n\t\tt.Fatalf(\"at 50s: Count() = %d, want 0 (boundary excluded)\", got)\n\t}\n}\n\nfunc TestConcurrentAddCount(t *testing.T) {\n\tfc := newFakeClock(time.Unix(1_700_000_000, 0))\n\tc, err := New(time.Minute, fc.Now)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tvar wg sync.WaitGroup\n\tfor i := 0; i < 8; i++ {\n\t\twg.Add(1)\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\tfor j := 0; j < 100; j++ {\n\t\t\t\tc.Add()\n\t\t\t\t_ = c.Count()\n\t\t\t}\n\t\t}()\n\t}\n\twg.Wait()\n\tif got := c.Count(); got != 800 {\n\t\tt.Fatalf(\"Count() = %d, want 800\", got)\n\t}\n}\n```",
+          "output_characters": 4159,
+          "output_sha256": "6fad5cf86d6d998dd3789ac4494a0986d7912979d0146560151082335f686188",
+          "reasoning_characters": 2471,
+          "reasoning_sha256": "278d83afc0ffc94b0aa9a7c3d55050baf87fee4233d6b7485dafedd5789a297d",
+          "stream_sha256": "1b786d97b5e51ed88a7055d21d0d49fb1db261856661df1cb4e1437a681ac317",
+          "run": 1,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: c7e53ca2ae4b709a655c4690378828e2\n\nImplement a compact, production-quality Go package for one concurrency-safe rolling event counter with Add and Count over a fixed window. Include an injectable clock, constructor validation, and table-driven tests using a fake clock. Include a boundary test at 50 seconds. Return only one implementation code block and one test code block, each with its filename, and no prose. Keep the complete answer below 1,100 words."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 149,
+          "completion_tokens": 3652,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.280899,
+          "time_to_first_visible_seconds": 22.009896,
+          "time_to_last_output_seconds": 38.081371,
+          "decode_seconds": 37.800472,
+          "decode_tokens_per_second": 96.586,
+          "measured_sse_events": 852,
+          "wall_seconds": 38.081457,
+          "response_tail_seconds": 8.6e-05,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "```go ratelimit.go\npackage ratelimit\n\nimport (\n\t\"errors\"\n\t\"sync\"\n\t\"time\"\n)\n\n// Clock is a function returning the current time.\ntype Clock func() time.Time\n\n// Option configures a Limiter.\ntype Option func(*Limiter)\n\n// WithClock injects a clock (defaults to time.Now).\nfunc WithClock(c Clock) Option {\n\treturn func(l *Limiter) { l.now = c }\n}\n\n// Limiter is a concurrency-safe sliding-window rate limiter.\ntype Limiter struct {\n\tmu    sync.Mutex\n\tlimit int\n\twindow time.Duration\n\tnow   Clock\n\thits  []time.Time\n}\n\n// New validates limit and window and returns a Limiter.\nfunc New(limit int, window time.Duration, opts ...Option) (*Limiter, error) {\n\tif limit <= 0 {\n\t\treturn nil, errors.New(\"ratelimit: limit must be positive\")\n\t}\n\tif window <= 0 {\n\t\treturn nil, errors.New(\"ratelimit: window must be positive\")\n\t}\n\tl := &Limiter{limit: limit, window: window, now: time.Now}\n\tfor _, opt := range opts {\n\t\topt(l)\n\t}\n\tif l.now == nil {\n\t\treturn nil, errors.New(\"ratelimit: clock must not be nil\")\n\t}\n\treturn l, nil\n}\n\n// AllowN reports whether n tokens may be consumed now.\nfunc (l *Limiter) AllowN(n int) bool {\n\tif n <= 0 {\n\t\treturn true\n\t}\n\tl.mu.Lock()\n\tdefer l.mu.Unlock()\n\tnow := l.now()\n\tcutoff := now.Add(-l.window)\n\tkept := l.hits[:0]\n\tfor _, t := range l.hits {\n\t\tif !t.Before(cutoff) {\n\t\t\tkept = append(kept, t)\n\t\t}\n\t}\n\tl.hits = kept\n\tif len(l.hits)+n > l.limit {\n\t\treturn false\n\t}\n\tfor i := 0; i < n; i++ {\n\t\tl.hits = append(l.hits, now)\n\t}\n\treturn true\n}\n\n// Reset clears all recorded hits.\nfunc (l *Limiter) Reset() {\n\tl.mu.Lock()\n\tdefer l.mu.Unlock()\n\tl.hits = l.hits[:0]\n}\n```\n\n```go ratelimit_test.go\npackage ratelimit\n\nimport (\n\t\"sync\"\n\t\"testing\"\n\t\"time\"\n)\n\ntype fakeClock struct {\n\tmu sync.Mutex\n\tt  time.Time\n}\n\nfunc (f *fakeClock) Now() time.Time {\n\tf.mu.Lock()\n\tdefer f.mu.Unlock()\n\treturn f.t\n}\n\nfunc (f *fakeClock) Advance(d time.Duration) {\n\tf.mu.Lock()\n\tdefer f.mu.Unlock()\n\tf.t = f.t.Add(d)\n}\n\nfunc TestNewValidation(t *testing.T) {\n\ttests := []struct {\n\t\tname   string\n\t\tlimit  int\n\t\twindow time.Duration\n\t\topts   []Option\n\t\twant   bool\n\t}{\n\t\t{\"zero limit\", 0, time.Minute, nil, false},\n\t\t{\"negative limit\", -1, time.Minute, nil, false},\n\t\t{\"zero window\", 1, 0, nil, false},\n\t\t{\"negative window\", 1, -time.Second, nil, false},\n\t\t{\"nil clock\", 1, time.Minute, []Option{WithClock(nil)}, false},\n\t\t{\"valid\", 1, time.Minute, nil, true},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) {\n\t\t\tl, err := New(tt.limit, tt.window, tt.opts...)\n\t\t\tif tt.want && err != nil {\n\t\t\t\tt.Fatalf(\"unexpected error: %v\", err)\n\t\t\t}\n\t\t\tif !tt.want && err == nil {\n\t\t\t\tt.Fatal(\"expected error, got nil\")\n\t\t\t}\n\t\t\tif tt.want && l == nil {\n\t\t\t\tt.Fatal(\"expected limiter, got nil\")\n\t\t\t}\n\t\t})\n\t}\n}\n\ntype step struct {\n\tadvance time.Duration\n\tn       int\n\twant    bool\n}\n\nfunc TestAllowN(t *testing.T) {\n\ttests := []struct {\n\t\tname   string\n\t\tlimit  int\n\t\twindow time.Duration\n\t\tsteps  []step\n\t}{\n\t\t{\n\t\t\tname: \"allows up to limit then rejects\",\n\t\t\tlimit: 3, window: time.Minute,\n\t\t\tsteps: []step{{0, 1, true}, {0, 1, true}, {0, 1, true}, {0, 1, false}},\n\t\t},\n\t\t{\n\t\t\tname: \"boundary at 67 seconds\",\n\t\t\tlimit: 2, window: time.Minute,\n\t\t\tsteps: []step{{0, 2, true}, {67 * time.Second, 2, true}},\n\t\t},\n\t\t{\n\t\t\tname: \"partial consumption\",\n\t\t\tlimit: 5, window: time.Minute,\n\t\t\tsteps: []step{{0, 3, true}, {0, 3, false}, {0, 2, true}},\n\t\t},\n\t\t{\n\t\t\tname: \"zero n is allowed\",\n\t\t\tlimit: 1, window: time.Minute,\n\t\t\tsteps: []step{{0, 0, true}},\n\t\t},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) {\n\t\t\tfc := &fakeClock{t: time.Unix(1_700_000_000, 0)}\n\t\t\tl, err := New(tt.limit, tt.window, WithClock(fc.Now))\n\t\t\tif err != nil {\n\t\t\t\tt.Fatal(err)\n\t\t\t}\n\t\t\tfor _, s := range tt.steps {\n\t\t\t\tfc.Advance(s.advance)\n\t\t\t\tif got := l.AllowN(s.n); got != s.want {\n\t\t\t\t\tt.Fatalf(\"AllowN(%d) = %v, want %v\", s.n, got, s.want)\n\t\t\t\t}\n\t\t\t}\n\t\t})\n\t}\n}\n\nfunc TestReset(t *testing.T) {\n\tfc := &fakeClock{t: time.Unix(1_700_000_000, 0)}\n\tl, err := New(2, time.Minute, WithClock(fc.Now))\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif !l.AllowN(2) {\n\t\tt.Fatal(\"expected allow\")\n\t}\n\tif l.AllowN(1) {\n\t\tt.Fatal(\"expected reject\")\n\t}\n\tl.Reset()\n\tif !l.AllowN(2) {\n\t\tt.Fatal(\"expected allow after reset\")\n\t}\n}\n```",
+          "output_characters": 4201,
+          "output_sha256": "1e26154a3ddb51f7d272590bdb955640cca2628ad76410b96965a42112482498",
+          "reasoning_characters": 5678,
+          "reasoning_sha256": "acc41d34162aa9ff983d974ad9afc6127f0580d9d4b781282e791f8d6fa24b4c",
+          "stream_sha256": "372f1d9f3264a689c6c50b9ad3fcb8d65792397a96993bee0759c8788de7a567",
+          "run": 2,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: d177572e4e98d74f44f1a29d77652491\n\nImplement a compact, production-quality Go package for one concurrency-safe sliding window rate limiter with AllowN and Reset. Include an injectable clock, constructor validation, and table-driven tests using a fake clock. Include a boundary test at 67 seconds. Return only one implementation code block and one test code block, each with its filename, and no prose. Keep the complete answer below 1,100 words."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 149,
+          "completion_tokens": 2905,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.282365,
+          "time_to_first_visible_seconds": 18.469015,
+          "time_to_last_output_seconds": 32.411191,
+          "decode_seconds": 32.128826,
+          "decode_tokens_per_second": 90.386,
+          "measured_sse_events": 729,
+          "wall_seconds": 32.411292,
+          "response_tail_seconds": 0.000101,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "```go ttlcache.go\npackage ttlcache\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"sync\"\n\t\"time\"\n)\n\ntype Clock interface {\n\tNow() time.Time\n}\n\ntype SystemClock struct{}\n\nfunc (SystemClock) Now() time.Time { return time.Now() }\n\ntype entry struct {\n\tvalue    any\n\texpires  time.Time\n}\n\ntype Cache struct {\n\tmu         sync.Mutex\n\tclock      Clock\n\tdefaultTTL time.Duration\n\titems      map[string]entry\n}\n\nfunc New(clock Clock, defaultTTL time.Duration) (*Cache, error) {\n\tif clock == nil {\n\t\treturn nil, errors.New(\"ttlcache: clock is required\")\n\t}\n\tif defaultTTL <= 0 {\n\t\treturn nil, fmt.Errorf(\"ttlcache: default TTL must be > 0, got %s\", defaultTTL)\n\t}\n\treturn &Cache{clock: clock, defaultTTL: defaultTTL, items: make(map[string]entry)}, nil\n}\n\nfunc (c *Cache) Get(key string) (any, bool) {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\te, ok := c.items[key]\n\tif !ok {\n\t\treturn nil, false\n\t}\n\tif !c.clock.Now().Before(e.expires) {\n\t\tdelete(c.items, key)\n\t\treturn nil, false\n\t}\n\treturn e.value, true\n}\n\nfunc (c *Cache) Set(key string, value any, ttl time.Duration) error {\n\tif key == \"\" {\n\t\treturn errors.New(\"ttlcache: key is required\")\n\t}\n\tif ttl <= 0 {\n\t\treturn fmt.Errorf(\"ttlcache: TTL must be > 0, got %s\", ttl)\n\t}\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\tc.items[key] = entry{value: value, expires: c.clock.Now().Add(ttl)}\n\treturn nil\n}\n\nfunc (c *Cache) SetDefault(key string, value any) error {\n\treturn c.Set(key, value, c.defaultTTL)\n}\n```\n\n```go ttlcache_test.go\npackage ttlcache\n\nimport (\n\t\"sync\"\n\t\"testing\"\n\t\"time\"\n)\n\ntype fakeClock struct {\n\tmu  sync.Mutex\n\tnow time.Time\n}\n\nfunc newFakeClock(t time.Time) *fakeClock { return &fakeClock{now: t} }\n\nfunc (f *fakeClock) Now() time.Time {\n\tf.mu.Lock()\n\tdefer f.mu.Unlock()\n\treturn f.now\n}\n\nfunc (f *fakeClock) Advance(d time.Duration) {\n\tf.mu.Lock()\n\tdefer f.mu.Unlock()\n\tf.now = f.now.Add(d)\n}\n\nfunc TestNewValidation(t *testing.T) {\n\tfc := newFakeClock(time.Unix(0, 0))\n\tcases := []struct {\n\t\tname string\n\t\tclk  Clock\n\t\tttl  time.Duration\n\t\tok   bool\n\t}{\n\t\t{\"nil clock\", nil, time.Second, false},\n\t\t{\"zero ttl\", fc, 0, false},\n\t\t{\"negative ttl\", fc, -time.Second, false},\n\t\t{\"valid\", fc, time.Second, true},\n\t}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tc, err := New(tc.clk, tc.ttl)\n\t\t\tif tc.ok && (err != nil || c == nil) {\n\t\t\t\tt.Fatalf(\"expected valid cache, got c=%v err=%v\", c, err)\n\t\t\t}\n\t\t\tif !tc.ok && err == nil {\n\t\t\t\tt.Fatal(\"expected error\")\n\t\t\t}\n\t\t})\n\t}\n}\n\nfunc TestGetSetExpiry(t *testing.T) {\n\tcases := []struct {\n\t\tname    string\n\t\tttl     time.Duration\n\t\tadvance time.Duration\n\t\twant    bool\n\t}{\n\t\t{\"before expiry\", 65 * time.Second, 64 * time.Second, true},\n\t\t{\"at 65s boundary\", 65 * time.Second, 65 * time.Second, false},\n\t\t{\"after expiry\", 65 * time.Second, 66 * time.Second, false},\n\t\t{\"short ttl expired\", time.Second, 2 * time.Second, false},\n\t}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tfc := newFakeClock(time.Unix(0, 0))\n\t\t\tc, err := New(fc, time.Minute)\n\t\t\tif err != nil {\n\t\t\t\tt.Fatal(err)\n\t\t\t}\n\t\t\tif err := c.Set(\"k\", \"v\", tc.ttl); err != nil {\n\t\t\t\tt.Fatal(err)\n\t\t\t}\n\t\t\tfc.Advance(tc.advance)\n\t\t\tgot, ok := c.Get(\"k\")\n\t\t\tif ok != tc.want {\n\t\t\t\tt.Fatalf(\"ok=%v want %v\", ok, tc.want)\n\t\t\t}\n\t\t\tif ok && got != \"v\" {\n\t\t\t\tt.Fatalf(\"got %v\", got)\n\t\t\t}\n\t\t})\n\t}\n}\n\nfunc TestSetValidation(t *testing.T) {\n\tfc := newFakeClock(time.Unix(0, 0))\n\tc, _ := New(fc, time.Second)\n\tif err := c.Set(\"\", \"v\", time.Second); err == nil {\n\t\tt.Fatal(\"expected empty key error\")\n\t}\n\tif err := c.Set(\"k\", \"v\", 0); err == nil {\n\t\tt.Fatal(\"expected zero ttl error\")\n\t}\n}\n```",
+          "output_characters": 3553,
+          "output_sha256": "1d8036020e63b33faa3b7ddd2ff384d0c6a6a441ce616314c8fa92ccda09edcb",
+          "reasoning_characters": 4630,
+          "reasoning_sha256": "2fcde808dab6cad64e3eca5cf441e4f923bbc98e344ee786be22b84ac1fddd96",
+          "stream_sha256": "0eff453aad48b5bdb3121692fa3d3cdca3657ef6a36c15819852bf2a542950dc",
+          "run": 3,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: b6178e74bbb5fd33022f77dcb2784a89\n\nImplement a compact, production-quality Go package for one concurrency-safe TTL cache with Get, Set and lazy expiry. Include an injectable clock, constructor validation, and table-driven tests using a fake clock. Include a boundary test at 65 seconds. Return only one implementation code block and one test code block, each with its filename, and no prose. Keep the complete answer below 1,100 words."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 151,
+          "completion_tokens": 5163,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.280593,
+          "time_to_first_visible_seconds": 35.559496,
+          "time_to_last_output_seconds": 52.525923,
+          "decode_seconds": 52.24533,
+          "decode_tokens_per_second": 98.803,
+          "measured_sse_events": 1157,
+          "wall_seconds": 52.576491,
+          "response_tail_seconds": 0.050568,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "```go retrybudget.go\npackage retrybudget\n\nimport (\n\t\"errors\"\n\t\"sync\"\n\t\"time\"\n)\n\n// Clock is the injectable time source.\ntype Clock interface {\n\tNow() time.Time\n}\n\ntype realClock struct{}\n\nfunc (realClock) Now() time.Time { return time.Now() }\n\n// Budget is a concurrency-safe token bucket with periodic replenishment.\ntype Budget struct {\n\tmu           sync.Mutex\n\tcapacity     int\n\trefillEvery  time.Duration\n\tclock        Clock\n\ttokens       float64\n\tlastRefill   time.Time\n}\n\n// New validates arguments and returns a Budget pre-filled to capacity.\nfunc New(capacity int, refillEvery time.Duration, clock Clock) (*Budget, error) {\n\tif capacity <= 0 {\n\t\treturn nil, errors.New(\"retrybudget: capacity must be positive\")\n\t}\n\tif refillEvery <= 0 {\n\t\treturn nil, errors.New(\"retrybudget: refill interval must be positive\")\n\t}\n\tif clock == nil {\n\t\treturn nil, errors.New(\"retrybudget: clock must not be nil\")\n\t}\n\treturn &Budget{\n\t\tcapacity:    capacity,\n\t\trefillEvery: refillEvery,\n\t\tclock:       clock,\n\t\ttokens:      float64(capacity),\n\t\tlastRefill:  clock.Now(),\n\t}, nil\n}\n\n// NewDefault returns a Budget using the system clock.\nfunc NewDefault(capacity int, refillEvery time.Duration) (*Budget, error) {\n\treturn New(capacity, refillEvery, realClock{})\n}\n\nfunc (b *Budget) refillLocked(now time.Time) {\n\telapsed := now.Sub(b.lastRefill)\n\tif elapsed < b.refillEvery {\n\t\treturn\n\t}\n\tn := int(elapsed / b.refillEvery)\n\tif n <= 0 {\n\t\treturn\n\t}\n\tb.tokens += float64(n)\n\tif b.tokens > float64(b.capacity) {\n\t\tb.tokens = float64(b.capacity)\n\t}\n\tb.lastRefill = b.lastRefill.Add(time.Duration(n) * b.refillEvery)\n}\n\n// Consume attempts to spend n tokens. It returns false for n <= 0 or when\n// insufficient tokens are available.\nfunc (b *Budget) Consume(n int) bool {\n\tif n <= 0 {\n\t\treturn false\n\t}\n\tb.mu.Lock()\n\tdefer b.mu.Unlock()\n\tb.refillLocked(b.clock.Now())\n\tif b.tokens < float64(n) {\n\t\treturn false\n\t}\n\tb.tokens -= float64(n)\n\treturn true\n}\n\n// Available reports the current token count after applying replenishment.\nfunc (b *Budget) Available() int {\n\tb.mu.Lock()\n\tdefer b.mu.Unlock()\n\tb.refillLocked(b.clock.Now())\n\treturn int(b.tokens)\n}\n```\n\n```go retrybudget_test.go\npackage retrybudget\n\nimport (\n\t\"sync\"\n\t\"testing\"\n\t\"time\"\n)\n\ntype fakeClock struct {\n\tmu  sync.Mutex\n\tnow time.Time\n}\n\nfunc newFakeClock(t time.Time) *fakeClock { return &fakeClock{now: t} }\n\nfunc (f *fakeClock) Now() time.Time {\n\tf.mu.Lock()\n\tdefer f.mu.Unlock()\n\treturn f.now\n}\n\nfunc (f *fakeClock) Advance(d time.Duration) {\n\tf.mu.Lock()\n\tdefer f.mu.Unlock()\n\tf.now = f.now.Add(d)\n}\n\nfunc TestNewValidation(t *testing.T) {\n\tbase := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)\n\tcases := []struct {\n\t\tname     string\n\t\tcapacity int\n\t\tinterval time.Duration\n\t\tclock    Clock\n\t\twantErr  bool\n\t}{\n\t\t{\"zero capacity\", 0, time.Second, newFakeClock(base), true},\n\t\t{\"negative capacity\", -1, time.Second, newFakeClock(base), true},\n\t\t{\"zero interval\", 1, 0, newFakeClock(base), true},\n\t\t{\"negative interval\", 1, -time.Second, newFakeClock(base), true},\n\t\t{\"nil clock\", 1, time.Second, nil, true},\n\t\t{\"valid\", 5, time.Second, newFakeClock(base), false},\n\t}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tb, err := New(tc.capacity, tc.interval, tc.clock)\n\t\t\tif (err != nil) != tc.wantErr {\n\t\t\t\tt.Fatalf(\"err = %v, wantErr = %v\", err, tc.wantErr)\n\t\t\t}\n\t\t\tif !tc.wantErr && b == nil {\n\t\t\t\tt.Fatal(\"expected non-nil budget\")\n\t\t\t}\n\t\t})\n\t}\n}\n\nfunc TestConsumeAndReplenish(t *testing.T) {\n\tbase := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)\n\tcases := []struct {\n\t\tname    string\n\t\tcap     int\n\t\tinterval time.Duration\n\t\tsetup   bool\n\t\tadvance time.Duration\n\t\tconsume int\n\t\twant    bool\n\t}{\n\t\t{\"consume within capacity\", 3, time.Second, false, 0, 2, true},\n\t\t{\"consume beyond capacity\", 2, time.Second, false, 0, 3, false},\n\t\t{\"replenish after full interval\", 2, time.Second, true, time.Second, 2, true},\n\t\t{\"no replenish before interval\", 2, time.Second, true, 500 * time.Millisecond, 2, false},\n\t\t{\"zero consume rejected\", 2, time.Second, false, 0, 0, false},\n\t}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tclock := newFakeClock(base)\n\t\t\tb, err := New(tc.cap, tc.interval, clock)\n\t\t\tif err != nil {\n\t\t\t\tt.Fatal(err)\n\t\t\t}\n\t\t\tif tc.setup && !b.Consume(tc.cap) {\n\t\t\t\tt.Fatal(\"setup consume failed\")\n\t\t\t}\n\t\t\tclock.Advance(tc.advance)\n\t\t\tif got := b.Consume(tc.consume); got != tc.want {\n\t\t\t\tt.Fatalf(\"Consume(%d) = %v, want %v\", tc.consume, got, tc.want)\n\t\t\t}\n\t\t})\n\t}\n}\n\nfunc TestReplenishBoundary74Seconds(t *testing.T) {\n\tbase := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)\n\tclock := newFakeClock(base)\n\tb, err := New(10, 10*time.Second, clock)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif !b.Consume(10) {\n\t\tt.Fatal(\"setup consume failed\")\n\t}\n\tclock.Advance(74 * time.Second)\n\tif !b.Consume(7) {\n\t\tt.Fatal(\"expected 7 tokens after 74s\")\n\t}\n\tif b.Consume(1) {\n\t\tt.Fatal(\"expected no tokens left after 74s\")\n\t}\n}\n```",
+          "output_characters": 4910,
+          "output_sha256": "dffbfa5d45677ec7a5978d5b4b2d0465d4f853aa87df1008fa94f4a98de1ae11",
+          "reasoning_characters": 10056,
+          "reasoning_sha256": "941c5c9b061d75ad7d5ab63fbec8d529ed3f76609664c21d8333b0f4f6ce3606",
+          "stream_sha256": "2b4c8d6b4a8700d688e0862148f4d6b2503cef0c790b0c899d1218828a2f111d",
+          "run": 4,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: 836b7f831c606e1a158a57b3587ddd14\n\nImplement a compact, production-quality Go package for one concurrency-safe retry budget with Consume and periodic replenishment. Include an injectable clock, constructor validation, and table-driven tests using a fake clock. Include a boundary test at 74 seconds. Return only one implementation code block and one test code block, each with its filename, and no prose. Keep the complete answer below 1,100 words."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 150,
+          "completion_tokens": 2466,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.273163,
+          "time_to_first_visible_seconds": 10.875123,
+          "time_to_last_output_seconds": 25.832341,
+          "decode_seconds": 25.559178,
+          "decode_tokens_per_second": 96.443,
+          "measured_sse_events": 569,
+          "wall_seconds": 25.832498,
+          "response_tail_seconds": 0.000157,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "```go dedup.go\npackage dedup\n\nimport (\n\t\"errors\"\n\t\"sync\"\n\t\"time\"\n)\n\ntype Clock interface {\n\tNow() time.Time\n}\n\ntype SystemClock struct{}\n\nfunc (SystemClock) Now() time.Time { return time.Now() }\n\nvar (\n\tErrInvalidClock = errors.New(\"dedup: clock is required\")\n\tErrInvalidTTL   = errors.New(\"dedup: ttl must be positive\")\n)\n\ntype Set struct {\n\tmu    sync.Mutex\n\tclock Clock\n\tttl   time.Duration\n\titems map[string]time.Time\n}\n\nfunc New(clock Clock, ttl time.Duration) (*Set, error) {\n\tif clock == nil {\n\t\treturn nil, ErrInvalidClock\n\t}\n\tif ttl <= 0 {\n\t\treturn nil, ErrInvalidTTL\n\t}\n\treturn &Set{clock: clock, ttl: ttl, items: make(map[string]time.Time)}, nil\n}\n\nfunc (s *Set) Seen(key string) bool {\n\tif key == \"\" {\n\t\treturn false\n\t}\n\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\tnow := s.clock.Now()\n\tif exp, ok := s.items[key]; ok && now.Before(exp) {\n\t\treturn true\n\t}\n\ts.items[key] = now.Add(s.ttl)\n\treturn false\n}\n```\n\n```go dedup_test.go\npackage dedup\n\nimport (\n\t\"sync\"\n\t\"testing\"\n\t\"time\"\n)\n\ntype fakeClock struct {\n\tmu  sync.Mutex\n\tnow time.Time\n}\n\nfunc (f *fakeClock) Now() time.Time {\n\tf.mu.Lock()\n\tdefer f.mu.Unlock()\n\treturn f.now\n}\n\nfunc (f *fakeClock) Advance(d time.Duration) {\n\tf.mu.Lock()\n\tdefer f.mu.Unlock()\n\tf.now = f.now.Add(d)\n}\n\nfunc TestNewValidation(t *testing.T) {\n\ttests := []struct {\n\t\tname    string\n\t\tclock   Clock\n\t\tttl     time.Duration\n\t\twantErr error\n\t}{\n\t\t{\"nil clock\", nil, time.Second, ErrInvalidClock},\n\t\t{\"zero ttl\", &fakeClock{now: time.Now()}, 0, ErrInvalidTTL},\n\t\t{\"negative ttl\", &fakeClock{now: time.Now()}, -time.Second, ErrInvalidTTL},\n\t\t{\"valid\", &fakeClock{now: time.Now()}, time.Second, nil},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) {\n\t\t\ts, err := New(tt.clock, tt.ttl)\n\t\t\tif err != tt.wantErr {\n\t\t\t\tt.Fatalf(\"New() error = %v, want %v\", err, tt.wantErr)\n\t\t\t}\n\t\t\tif tt.wantErr == nil && s == nil {\n\t\t\t\tt.Fatal(\"New() returned nil set\")\n\t\t\t}\n\t\t})\n\t}\n}\n\nfunc TestSeen(t *testing.T) {\n\ttests := []struct {\n\t\tname string\n\t\tttl  time.Duration\n\t\tsteps []struct {\n\t\t\tadvance time.Duration\n\t\t\tkey    string\n\t\t\twant   bool\n\t\t}\n\t}{\n\t\t{\n\t\t\tname: \"first seen then duplicate\",\n\t\t\tttl:  50 * time.Second,\n\t\t\tsteps: []struct {\n\t\t\t\tadvance time.Duration\n\t\t\t\tkey    string\n\t\t\t\twant   bool\n\t\t\t}{\n\t\t\t\t{0, \"a\", false},\n\t\t\t\t{0, \"a\", true},\n\t\t\t\t{0, \"b\", false},\n\t\t\t},\n\t\t},\n\t\t{\n\t\t\tname: \"boundary at 50 seconds\",\n\t\t\tttl:  50 * time.Second,\n\t\t\tsteps: []struct {\n\t\t\t\tadvance time.Duration\n\t\t\t\tkey    string\n\t\t\t\twant   bool\n\t\t\t}{\n\t\t\t\t{0, \"k\", false},\n\t\t\t\t{49 * time.Second, \"k\", true},\n\t\t\t\t{time.Second, \"k\", false}, // exactly 50s: expired\n\t\t\t\t{time.Nanosecond, \"k\", false},\n\t\t\t},\n\t\t},\n\t\t{\n\t\t\tname: \"empty key never seen\",\n\t\t\tttl:  time.Second,\n\t\t\tsteps: []struct {\n\t\t\t\tadvance time.Duration\n\t\t\t\tkey    string\n\t\t\t\twant   bool\n\t\t\t}{\n\t\t\t\t{0, \"\", false},\n\t\t\t\t{0, \"\", false},\n\t\t\t},\n\t\t},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) {\n\t\t\tfc := &fakeClock{now: time.Unix(1_700_000_000, 0)}\n\t\t\ts, err := New(fc, tt.ttl)\n\t\t\tif err != nil {\n\t\t\t\tt.Fatal(err)\n\t\t\t}\n\t\t\tfor i, st := range tt.steps {\n\t\t\t\tfc.Advance(st.advance)\n\t\t\t\tif got := s.Seen(st.key); got != st.want {\n\t\t\t\t\tt.Fatalf(\"step %d: Seen(%q) = %v, want %v\", i, st.key, got, st.want)\n\t\t\t\t}\n\t\t\t}\n\t\t})\n\t}\n}\n\nfunc TestSeenConcurrent(t *testing.T) {\n\tfc := &fakeClock{now: time.Unix(1_700_000_000, 0)}\n\ts, err := New(fc, time.Minute)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tvar wg sync.WaitGroup\n\tfor i := 0; i < 32; i++ {\n\t\twg.Add(1)\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\ts.Seen(\"shared\")\n\t\t}()\n\t}\n\twg.Wait()\n\tif !s.Seen(\"shared\") {\n\t\tt.Fatal(\"expected shared key to be seen\")\n\t}\n}\n```",
+          "output_characters": 3585,
+          "output_sha256": "399cf3e116c60402cd8fbb104121830cefebcadef256621718e741fdb1c62483",
+          "reasoning_characters": 2971,
+          "reasoning_sha256": "ca12ed19484e2d9b2363f2f8c50f31f2c0142f9c8b6636fbe010fcdf6f12e4cc",
+          "stream_sha256": "1fe0e056a32ec5eba93b11eb7684c6d7e892fcd7e8a80ee31f90eebd89196613",
+          "run": 5,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: 510be17a40b5535e740c59dce0b76f70\n\nImplement a compact, production-quality Go package for one concurrency-safe deduplication set with Seen and expiry. Include an injectable clock, constructor validation, and table-driven tests using a fake clock. Include a boundary test at 50 seconds. Return only one implementation code block and one test code block, each with its filename, and no prose. Keep the complete answer below 1,100 words."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        }
+      ],
+      "decode_tokens_per_second": {
+        "median": 96.443,
+        "minimum": 90.386,
+        "maximum": 98.803,
+        "p90": 98.803
+      },
+      "ttft_seconds": {
+        "median": 0.281,
+        "minimum": 0.271,
+        "maximum": 0.282,
+        "p90": 0.282
+      },
+      "time_to_last_output_seconds": {
+        "median": 32.411,
+        "minimum": 25.58,
+        "maximum": 52.526,
+        "p90": 52.526
+      },
+      "wall_seconds": {
+        "median": 32.411,
+        "minimum": 25.58,
+        "maximum": 52.576,
+        "p90": 52.576
+      },
+      "completion_gate": {
+        "passed": 5,
+        "total": 5
+      }
+    },
+    "prose": {
+      "runs": [
+        {
+          "prompt_tokens": 138,
+          "completion_tokens": 1323,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.277747,
+          "time_to_first_visible_seconds": 5.327794,
+          "time_to_last_output_seconds": 22.067178,
+          "decode_seconds": 21.789431,
+          "decode_tokens_per_second": 60.672,
+          "measured_sse_events": 571,
+          "wall_seconds": 22.067288,
+          "response_tail_seconds": 0.00011,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "Internal engineering memo: regional replication versus backups\n\nTeam: 14 engineers. Monthly budget: USD 18,000. Decision needed: whether to replicate storage across regions or rely on backups. My recommendation is neither extreme. Keep backups as the non-negotiable baseline, and replicate only the small set of data and services whose loss or unavailability would materially damage customers or revenue. Do not replicate the entire estate this quarter.\n\nThe first constraint is money. At USD 18,000 per month, a blanket cross-region replication plan is likely to consume most or all of the budget before engineering time is counted. Replication usually means storing the same bytes in more than one region, paying egress for changes, and paying for monitoring, failover tooling, and occasional restore or failover drills. If our primary storage is in the low tens of terabytes and grows steadily, the recurring cost can move from \u201cnoticeable\u201d to \u201cstructural\u201d within a few quarters. Backups are cheaper per byte and can be tiered: recent snapshots in a nearby region, older snapshots in colder storage, with a documented restore path. That does not mean backups are free; they require ownership, verification, and a restore test schedule. But they are easier to fit inside the budget and easier to scale down later.\n\nLatency matters, but it is often misunderstood. Synchronous cross-region replication can add write latency because a commit must wait for another region. That may be unacceptable for checkout, authentication, or other latency-sensitive paths. Asynchronous replication avoids much of that cost but introduces lag: a region can fail before the replica catches up, and the replica may be stale. Reads from a replica can be fast locally, but stale reads can confuse users if the application does not tolerate them. The practical answer is to classify data by consistency need. Metadata and small critical records may justify stronger guarantees; large blobs, logs, and analytics data usually do not.\n\nReliability is the strongest argument for replication, but it is not a substitute for backups. Replication improves availability during a regional outage if failover is automated and tested. It does not protect against accidental deletion, bad migrations, ransomware, or a bug that corrupts data in both regions. Backups protect against those failures, but a restore can be slow and may not meet a tight recovery objective. The right framing is that replication reduces downtime risk, while backups reduce data-loss risk. They solve different problems.\n\nOpportunity cost is easy to underestimate. Fourteen engineers cannot simultaneously build product features, operate a multi-region system, and run a credible backup program without tradeoffs. Every hour spent tuning replication is an hour not spent on roadmap work, incident response, or developer experience. A small replication pilot is affordable; a permanent multi-region architecture is a standing tax. The team should ask what the business would lose if one region became unavailable for four hours, and whether that loss exceeds the cost of the pilot and the ongoing operations.\n\nReversibility favors a staged approach. Backups are easy to keep and easy to restore, though restore drills are essential. Replication is harder to reverse cleanly once applications depend on it, because failover behavior, DNS, connection pools, and data-consistency assumptions become part of the system. Starting small preserves optionality: we can replicate a critical service, measure real latency and cost, and decide whether to expand. If the pilot shows that replication is too expensive or too operationally heavy, we can narrow scope without unwinding a large architecture.\n\nI acknowledge uncertainty. I do not know the exact storage growth curve, provider pricing, traffic pattern, or the true cost of a regional outage. Those numbers should be validated before committing. I also do not know whether our current backup restore process has been tested recently enough to trust. The decision should therefore be gated on evidence, not on a slogan.\n\nRecommended plan: keep backups as the baseline, with automated snapshots, cross-region backup storage, and a quarterly restore test. Replicate only the top critical slice, likely the data needed for customer-facing availability and revenue, using asynchronous replication where possible. Run a 30-day pilot with explicit targets: added monthly cost, write latency impact, replication lag, failover time, and restore time. If the pilot stays within budget and meets the agreed recovery objectives, expand deliberately. If not, keep backups and invest the savings in restore automation, monitoring, and incident readiness. This is not a perfect answer, but it is honest, reversible, and aligned with the budget.",
+          "output_characters": 4822,
+          "output_sha256": "9d3e6316f31fe15b334d95561b6d0502e66f202433ac87fa5ca19b29333fe50e",
+          "reasoning_characters": 1486,
+          "reasoning_sha256": "03c023e055ceea2b5582c49f11e93effe2a6377b976eb0bdaa26c708e2b83b56",
+          "stream_sha256": "3008aa52794a4aeb1ce9d4dd762507da3255f8f4982defb1fde49ac05494059f",
+          "run": 1,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: 09de84e9af04dbc39586d1004d07c88c\n\nWrite a thoughtful internal engineering memo of roughly 700 words. A team of 14 engineers with a monthly budget of USD 18,000 must decide whether to replicate storage across regions or rely on backups. Weave cost, latency, reliability, opportunity cost, and reversibility into natural prose. Make a clear recommendation, acknowledge uncertainty, and avoid lists."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 141,
+          "completion_tokens": 1452,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.282752,
+          "time_to_first_visible_seconds": 5.304242,
+          "time_to_last_output_seconds": 24.362831,
+          "decode_seconds": 24.080078,
+          "decode_tokens_per_second": 60.257,
+          "measured_sse_events": 630,
+          "wall_seconds": 24.362952,
+          "response_tail_seconds": 0.000121,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "Internal engineering memo: observability strategy for the next two quarters\n\nDecision requested: whether the team should build our own observability stack or adopt a hosted service, given 12 engineers and a monthly budget of USD 45,000. My recommendation is to buy a hosted service for the broad baseline, while keeping a narrow internal path for the few signals that are latency-sensitive, regulated, or strategically sensitive. Do not build a general-purpose stack from scratch this year. The budget is not large enough to fund a credible internal platform plus the product work that justifies the team\u2019s existence.\n\nThe cost case is straightforward but easy to misread. A self-hosted stack looks cheap at first because the license line disappears. In practice, the real cost is the sum of compute, storage, retention, indexing, alerting, dashboards, on-call load, upgrades, and the engineers who keep it healthy. With 12 engineers, even one engineer diverted for half of their time is a material monthly expense, and that is before counting the opportunity cost of delayed product features. A hosted service converts much of that into predictable usage-based spend. The risk is that usage grows faster than expected: spans, logs, metrics, retention windows, and egress can all expand quietly. The right response is not to avoid hosted tooling, but to set budgets, alerts on spend, and a quarterly review of what is actually being ingested.\n\nLatency cuts both ways. A self-hosted system can be tuned to our network, our regions, and our data model, and it can avoid some external dependencies. But the latency benefit is often smaller than expected once you include the time to operate it well. Hosted services usually run in mature regions close to our workloads, and their ingestion paths are designed for high throughput. The more important latency issue is not the milliseconds of telemetry delivery; it is the time from incident to useful answer. A hosted service with good dashboards, alerting, and query performance may get us there faster than a homegrown system that is technically elegant but under-maintained.\n\nReliability is where the decision becomes less obvious. A hosted provider gives us an SLA, operational maturity, and a team that is paid to keep the service up. That is valuable, but it also means our observability depends on a third party. If the provider has an outage, our visibility can degrade exactly when we need it most. Building internally gives us more control and fewer external dependencies, but only if we have the staffing and discipline to operate it. With 12 engineers, we are unlikely to reach the reliability of a mature hosted provider without sacrificing product velocity. A hybrid approach is more honest: hosted for the broad telemetry plane, internal for critical paths where we need deterministic behavior or where data cannot leave our environment.\n\nOpportunity cost should be treated as the central argument. The team exists to ship product, not to become a telemetry vendor. Every week spent designing storage schemas, tuning collectors, and debugging alert pipelines is a week not spent on customer-facing reliability, performance, or features. That does not mean observability is unimportant; it means the best observability is the kind that lets engineers spend their time on the product. A hosted service buys that focus. It also creates a temptation to under-invest in instrumentation quality, so we should pair the purchase with a small internal effort to define naming, cardinality, and alert standards.\n\nReversibility is mixed. A hosted service can be left, but not casually: historical data, dashboards, and alert logic may need export or re-creation, and switching providers is rarely free. Building internally is also not fully reversible, because the sunk cost of infrastructure and expertise is real even if the system is later retired. The practical question is which failure mode is more survivable. If we buy hosted and later decide to move, we can migrate data and rebuild dashboards, though it will take effort. If we build and later decide to buy, we may have spent months creating a system that duplicates what a provider already does well. That asymmetry favors starting with hosted.\n\nUncertainty remains. Traffic growth, pricing changes, retention needs, and the maturity of our instrumentation are not fully known. If our workload is unusually latency-sensitive or regulated, the recommendation should shift toward more internal control. If the hosted provider\u2019s pricing becomes unpredictable or our data cannot leave the provider\u2019s environment, we should revisit the decision sooner.\n\nRecommendation: adopt a hosted observability service as the default, with a strict monthly budget, spend alerts, and a quarterly review of ingestion and retention. Keep a small internal component only for signals that are genuinely sensitive or latency-critical. Revisit in two quarters with real usage data. This is not a claim that hosted is perfect; it is a judgment that, for this team and budget, buying the baseline is the more reliable and reversible path to useful observability without consuming the engineering capacity needed to build the product.",
+          "output_characters": 5218,
+          "output_sha256": "9232d0eebc17937ef8e9cd86d80ba75cafc31fcc3835c1e082d69945030ce184",
+          "reasoning_characters": 1524,
+          "reasoning_sha256": "62b335b7713b0a9dd816680bec91b72fdb8d7b550e3d1d9059f60a52dd74c34f",
+          "stream_sha256": "de616fc9f4ff59a879f3439e10c0c63466da5ff957084098d0ad2389b471fb02",
+          "run": 2,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: 06f1a22bbc2c600b442816c3d6f18c01\n\nWrite a thoughtful internal engineering memo of roughly 700 words. A team of 12 engineers with a monthly budget of USD 45,000 must decide whether to build an observability stack or buy a hosted service. Weave cost, latency, reliability, opportunity cost, and reversibility into natural prose. Make a clear recommendation, acknowledge uncertainty, and avoid lists."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 140,
+          "completion_tokens": 1309,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.277133,
+          "time_to_first_visible_seconds": 5.859087,
+          "time_to_last_output_seconds": 21.256746,
+          "decode_seconds": 20.979613,
+          "decode_tokens_per_second": 62.346,
+          "measured_sse_events": 547,
+          "wall_seconds": 21.256884,
+          "response_tail_seconds": 0.000138,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "To: Engineering leadership\nFrom: Platform working group\nRe: Edge caching versus origin scaling for the public API\nDate: current cycle\n\nThe decision is not whether to \u201cadd caching\u201d or \u201cadd servers.\u201d It is whether the next USD 12,000 of monthly spend buys lower latency and fewer origin failures, or buys headroom for growth that may not arrive on schedule. Our team is 12 engineers, so the real budget is not only money but attention. Every hour spent tuning TTLs, invalidation, and cache-key design is an hour not spent on product work, reliability debt, or the next feature. That constraint should shape the recommendation.\n\nThe origin is currently the simplest mental model: requests arrive, compute runs, responses leave. It is also the most expensive place to absorb repeated reads. If a small set of endpoints dominates traffic, scaling the origin means paying for the same computation repeatedly. Edge caching can remove that repeated work, reduce origin load, and improve tail latency for users far from the primary region. The benefit is largest for read-heavy, cacheable responses with stable keys and tolerable staleness: reference data, public catalogs, configuration, status pages, and some dashboard aggregates. It is weaker for personalized responses, rapidly changing inventory, financial balances, or anything where a stale answer is worse than a slow one.\n\nCost is not just the vendor line item. Edge caches charge for requests, bandwidth, storage, and sometimes rules or invalidation operations. Origin scaling charges for instances, memory, database connections, and the operational burden of keeping capacity healthy. A naive origin scale-up can look cheap until traffic spikes and the database becomes the bottleneck; a naive edge rollout can look cheap until cache misses, stampedes, and invalidation bugs create new failure modes. The honest comparison is total cost per successful request at p95 latency, including engineering time.\n\nLatency should be measured by endpoint class, not by a single average. Edge hits can cut p50 dramatically and improve p95 by shielding the origin during bursts. But cache misses still reach the origin, and a poorly chosen TTL can turn a fast system into a stale one. Reliability cuts both ways. Caching can reduce origin saturation and make failures less likely to cascade. It can also introduce correlated failures if a bad rule, poisoned key, or misconfigured TTL affects many users at once. The safest posture is fail-open: if the edge layer is unavailable, requests should fall back to the origin rather than fail closed.\n\nOpportunity cost matters as much as unit economics. If we spend the next quarter building a broad, general-purpose cache, we may delay the work that actually reduces incidents. If we spend it scaling the origin, we may buy capacity that sits idle while the same hot endpoints keep burning CPU. The middle path is to spend the budget where the marginal improvement is highest.\n\nReversibility favors a bounded edge pilot. Short TTLs, explicit allowlists, and per-endpoint kill switches make it easy to roll back. Origin scaling is also reversible, but larger capacity commitments and database changes are harder to unwind cleanly. That does not mean origin scaling is bad; it means it should be reserved for proven demand and for paths that cannot be cached safely.\n\nRecommendation: do not make a blanket origin scale-up the primary response. Spend most of the monthly budget on a controlled edge-caching pilot for the top read-heavy endpoints, with a small origin headroom increase retained as a safety margin. Start with short TTLs, explicit cache keys, stale-while-revalidate where acceptable, and fail-open behavior. Measure hit ratio, p50/p95 latency, origin CPU, error rate, and invalidation incidents for six to eight weeks. If hit ratios are high and staleness is acceptable, expand. If hit ratios are low or invalidation is frequent, stop and scale the origin instead.\n\nUncertainty remains. We do not yet know the true traffic mix, the freshness tolerance of each endpoint, or the vendor pricing at our actual volume. The pilot should therefore be treated as an experiment, not a permanent architecture. The clear decision is to cache at the edge first, keep the origin resilient, and let measured results decide whether the next USD 12,000 goes toward broader caching or more origin capacity.",
+          "output_characters": 4385,
+          "output_sha256": "4980dd6762a7fc1ea47592feec522aa3f85f967431e474b2914aad7a2a29a621",
+          "reasoning_characters": 1660,
+          "reasoning_sha256": "98c980ff502df072ef7da6899a6011dc0c462bd7dc6c455f4f156a2b5f68acbe",
+          "stream_sha256": "5d21ce0f34d900bdf7bd9af241d5e240f872ee84bacb621e6dee789ef4a49d95",
+          "run": 3,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: 5325742b3f232bc8c0ca2d89d557021f\n\nWrite a thoughtful internal engineering memo of roughly 700 words. A team of 12 engineers with a monthly budget of USD 12,000 must decide whether to cache API results at the edge or scale the origin. Weave cost, latency, reliability, opportunity cost, and reversibility into natural prose. Make a clear recommendation, acknowledge uncertainty, and avoid lists."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 138,
+          "completion_tokens": 1319,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.283199,
+          "time_to_first_visible_seconds": 5.629616,
+          "time_to_last_output_seconds": 22.019177,
+          "decode_seconds": 21.735978,
+          "decode_tokens_per_second": 60.637,
+          "measured_sse_events": 575,
+          "wall_seconds": 22.01927,
+          "response_tail_seconds": 9.3e-05,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "Internal engineering memo: managed databases versus internal operation\n\nTo: Engineering leadership  \nFrom: Platform/infrastructure working group  \nRe: Database operating model for the next two quarters\n\nRecommendation up front: adopt a managed-first default for the majority of production databases, while reserving internal operation for a small number of workloads where measured latency, data gravity, compliance, or cost at scale clearly justify it. Do not attempt a blanket migration in either direction. With 20 engineers and USD 88,000 per month, the decision is less about which option is \u201ccheaper\u201d in isolation and more about where our scarce engineering time produces the highest return.\n\nThe budget is tight enough that database spend cannot be treated as a rounding error. Managed services typically convert a large fixed operational burden into variable infrastructure cost. That is attractive because it lets us buy reliability, backups, patching, failover, and observability without permanently assigning engineers to babysit clusters. But managed pricing can grow quickly with storage, read replicas, cross-region traffic, and high connection counts. Internal operation can reduce marginal infrastructure cost, especially for predictable workloads with stable schemas and modest growth, but it shifts cost into labor, incident response, capacity planning, and the risk of under-provisioned failure modes.\n\nLatency deserves explicit treatment. For most application traffic, managed databases are fast enough; the dominant latency is usually application code, network path, query design, and connection pooling rather than the database engine itself. Internal operation can help when we need tight control over placement, storage engine, kernel tuning, or co-location with a latency-sensitive service. However, tuning is not free: it requires benchmarking, repeatable deployment, and disciplined rollback. If a workload is latency-sensitive, the first question should be whether the bottleneck is the database at all. Often it is an N+1 query, a missing index, or an oversized transaction.\n\nReliability is where managed services usually win for a team this size. Managed offerings provide automated backups, point-in-time recovery, failover, monitoring, and vendor-backed incident handling. Internal databases can be excellent, but only if we have the staffing and runbooks to match. A 20-person team cannot credibly operate a broad internal database estate as a primary responsibility without sacrificing product work. The realistic internal model is not \u201cwe run everything ourselves\u201d; it is \u201cwe run a narrow set of systems ourselves and accept the operational risk.\u201d\n\nOpportunity cost is the decisive factor. If two or three engineers spend most of their time on database administration, that is roughly 10\u201315% of the team, or more when incidents and on-call are included. Those engineers could instead improve product reliability, reduce toil, build internal tooling, or accelerate roadmap features. Managed services do not eliminate database work; they move it from routine operations to architecture, schema design, query performance, capacity forecasting, and cost governance. That is a better use of talent.\n\nReversibility matters. Moving from internal to managed is usually straightforward: export or replicate data, point applications at the managed endpoint, validate failover and recovery, then decommission the old path. Moving from managed to internal is harder because we must rebuild backup, monitoring, patching, and incident response before we can trust the system. Therefore the default should favor the option that is easier to reverse and easier to exit. Managed-first is also easier to scale down later if costs become unacceptable.\n\nUncertainty is real. We do not yet have complete workload-level data on query latency, storage growth, egress, backup volume, or incident history. The recommendation should be treated as a reversible operating policy, not a permanent architecture. I suggest we reserve roughly 60\u201375% of the monthly budget for managed services, keep a small internal lane for proven exceptions, and require any internal database to justify itself with measured latency or cost data. Revisit quarterly with actual usage, and revisit immediately if a workload shows sustained p95 latency problems or if managed spend exceeds the agreed envelope.\n\nBottom line: use managed databases as the default, internal databases only where the evidence is strong, and make the decision reviewable. This is not the cheapest path on paper, but it is the most reliable and most reversible path for a 20-person team with an 88,000-dollar monthly budget.",
+          "output_characters": 4687,
+          "output_sha256": "cb0c66f40b331acfc9c08ecf2b49fe6c5b33858a9ffb5c647e90466004e3398a",
+          "reasoning_characters": 1681,
+          "reasoning_sha256": "850e76ced3ebfe059d3f87d61ea2a61fca20e8056187682c2f7a7206a81776cc",
+          "stream_sha256": "6bc303b185712981bdf4bac6e0791e6dad8ad46c09d8aa09045f61e149f89c2d",
+          "run": 4,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: d568393b1b9d2f482a8b3bcccbde7adc\n\nWrite a thoughtful internal engineering memo of roughly 700 words. A team of 20 engineers with a monthly budget of USD 88,000 must decide whether to use managed databases or operate them internally. Weave cost, latency, reliability, opportunity cost, and reversibility into natural prose. Make a clear recommendation, acknowledge uncertainty, and avoid lists."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 141,
+          "completion_tokens": 1359,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.273484,
+          "time_to_first_visible_seconds": 5.269916,
+          "time_to_last_output_seconds": 23.396973,
+          "decode_seconds": 23.123489,
+          "decode_tokens_per_second": 58.728,
+          "measured_sse_events": 597,
+          "wall_seconds": 23.447065,
+          "response_tail_seconds": 0.050092,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "To: Engineering leadership  \nFrom: Infrastructure planning  \nRe: Spot instances versus reserved capacity for batch jobs  \nDate: current cycle  \n\nThe decision is not whether spot is cheaper, because it usually is, but whether the savings survive the real cost of interruption, retries, and the engineering time needed to make interruption survivable. With 18 engineers and an 80,000 dollar monthly budget, the batch workload should be treated as a portfolio, not a single line item. Some jobs are throughput-bound and restartable; others are tightly coupled to downstream systems, have strict completion windows, or depend on stable memory and local disk. Those should not be forced into the same pricing model.\n\nThe financial case for spot is strong. Spot capacity can reduce compute spend by roughly 60 to 90 percent compared with on-demand pricing, and even after accounting for retries and partial failures, the expected saving is often material for large, parallel batches. A reserved or committed-use arrangement can also lower unit cost, but it does so by trading flexibility for predictability. If the team commits to a fixed block of capacity and the workload shifts, the unused reservation becomes a quiet tax. If the workload grows, the reservation may be too small and force expensive on-demand overflow. Spot avoids that mismatch, but only if the job can tolerate being killed and restarted.\n\nLatency deserves separate treatment. Spot instances are usually fine for jobs whose completion time is measured in minutes or hours and whose progress can be checkpointed. They are a poor fit for latency-sensitive stages, interactive reprocessing, or any step where a preemption near the end would waste a long run. The relevant metric is not average runtime but tail behavior: how often a job is interrupted, how much work is lost, and how quickly the retry can resume. A job that loses 20 percent of its work on average may still be cheaper on spot, but a job that loses 80 percent near the final commit is not.\n\nReliability is the other side of the ledger. Spot capacity is not a defect; it is a different contract. The team should expect interruptions, capacity shortages, and price swings, and should design for them rather than pretend they will not happen. That means idempotent tasks, durable checkpoints, bounded retries, and clear separation between compute and state. If the current batch pipeline cannot resume cleanly, the first dollar should go to making it resumable, not to buying cheaper compute. Otherwise the savings are illusory because the team pays twice: once in interruptions and again in manual recovery.\n\nOpportunity cost matters because the 18 engineers are not free. Every hour spent tuning spot fleets, handling preemption, and reconciling partial outputs is an hour not spent on product work. The right comparison is not spot price versus reserved price; it is total cost of ownership including engineering time, incident load, and delayed releases. If a small team can absorb the operational burden, spot becomes attractive. If the team is already stretched, a more conservative mix may be better even if it costs more on paper.\n\nReversibility favors a staged approach. Moving a job from on-demand to spot is relatively easy: add checkpointing, cap the spot share, and monitor failure rates. Moving away from a large reservation is harder because commitments, discounts, and capacity planning are already baked in. That asymmetry argues for starting with spot on low-risk workloads and expanding only after the pipeline proves stable. It also argues against a blanket reservation purchase before the workload is well understood.\n\nMy recommendation is a hybrid policy. Reserve or commit capacity for the small set of batch jobs that are latency-sensitive, stateful, or difficult to make idempotent. Use spot for large, parallel, restartable jobs, with a hard cap on the share of total batch compute initially, such as a minority of the workload, and a clear promotion path once interruption rates and recovery times are measured. Keep a small on-demand overflow lane for bursts and for jobs that miss their window. Revisit the split monthly using actual spend, interruption frequency, retry cost, and engineer time, not just unit price.\n\nUncertainty remains. Spot prices and interruption rates vary by region, instance family, and time of day; the exact savings depend on the current mix of jobs, which is not fully visible from the budget alone. The team should treat the first month as a measurement period rather than a final decision. If spot proves stable and cheap, expand it. If interruptions or recovery costs exceed the savings, move the affected jobs back to reserved or on-demand capacity. The goal is not to maximize spot usage, but to buy the cheapest reliable completion for each class of work.",
+          "output_characters": 4843,
+          "output_sha256": "9c7fb1682102a39d245ad18c66feb9e29f5bf4cb913f8218228eb91fa6ce048e",
+          "reasoning_characters": 1500,
+          "reasoning_sha256": "96bd48fa86e32be4a9a46855b33f47fe023034032abe4ac0d1fd20c332cb475e",
+          "stream_sha256": "c810612eb6d8d8eee82969a3933457971dd0a5f87f5d15cb9c9763d39250cd4d",
+          "run": 5,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: dc15f71c0a0aea26bd9f5e53f5f808b5\n\nWrite a thoughtful internal engineering memo of roughly 700 words. A team of 18 engineers with a monthly budget of USD 80,000 must decide whether to use spot instances for batch jobs or reserve capacity. Weave cost, latency, reliability, opportunity cost, and reversibility into natural prose. Make a clear recommendation, acknowledge uncertainty, and avoid lists."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        }
+      ],
+      "decode_tokens_per_second": {
+        "median": 60.637,
+        "minimum": 58.728,
+        "maximum": 62.346,
+        "p90": 62.346
+      },
+      "ttft_seconds": {
+        "median": 0.278,
+        "minimum": 0.273,
+        "maximum": 0.283,
+        "p90": 0.283
+      },
+      "time_to_last_output_seconds": {
+        "median": 22.067,
+        "minimum": 21.257,
+        "maximum": 24.363,
+        "p90": 24.363
+      },
+      "wall_seconds": {
+        "median": 22.067,
+        "minimum": 21.257,
+        "maximum": 24.363,
+        "p90": 24.363
+      },
+      "completion_gate": {
+        "passed": 5,
+        "total": 5
+      }
+    },
+    "structured": {
+      "runs": [
+        {
+          "prompt_tokens": 117,
+          "completion_tokens": 1043,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.287128,
+          "time_to_first_visible_seconds": 2.390195,
+          "time_to_last_output_seconds": 6.963991,
+          "decode_seconds": 6.676863,
+          "decode_tokens_per_second": 156.061,
+          "measured_sse_events": 142,
+          "wall_seconds": 7.013516,
+          "response_tail_seconds": 0.049525,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "[{\"side\":9,\"tiles\":81},{\"side\":10,\"tiles\":100},{\"side\":11,\"tiles\":121},{\"side\":12,\"tiles\":144},{\"side\":13,\"tiles\":169},{\"side\":14,\"tiles\":196},{\"side\":15,\"tiles\":225},{\"side\":16,\"tiles\":256},{\"side\":17,\"tiles\":289},{\"side\":18,\"tiles\":324},{\"side\":19,\"tiles\":361},{\"side\":20,\"tiles\":400},{\"side\":21,\"tiles\":441},{\"side\":22,\"tiles\":484},{\"side\":23,\"tiles\":529},{\"side\":24,\"tiles\":576},{\"side\":25,\"tiles\":625},{\"side\":26,\"tiles\":676},{\"side\":27,\"tiles\":729},{\"side\":28,\"tiles\":784},{\"side\":29,\"tiles\":841},{\"side\":30,\"tiles\":900},{\"side\":31,\"tiles\":961},{\"side\":32,\"tiles\":1024},{\"side\":33,\"tiles\":1089},{\"side\":34,\"tiles\":1156},{\"side\":35,\"tiles\":1225},{\"side\":36,\"tiles\":1296},{\"side\":37,\"tiles\":1369},{\"side\":38,\"tiles\":1444},{\"side\":39,\"tiles\":1521},{\"side\":40,\"tiles\":1600},{\"side\":41,\"tiles\":1681},{\"side\":42,\"tiles\":1764},{\"side\":43,\"tiles\":1849},{\"side\":44,\"tiles\":1936},{\"side\":45,\"tiles\":2025},{\"side\":46,\"tiles\":2116},{\"side\":47,\"tiles\":2209},{\"side\":48,\"tiles\":2304},{\"side\":49,\"tiles\":2401},{\"side\":50,\"tiles\":2500},{\"side\":51,\"tiles\":2601},{\"side\":52,\"tiles\":2704},{\"side\":53,\"tiles\":2809},{\"side\":54,\"tiles\":2916},{\"side\":55,\"tiles\":3025},{\"side\":56,\"tiles\":3136},{\"side\":57,\"tiles\":3249},{\"side\":58,\"tiles\":3364}]",
+          "output_characters": 1226,
+          "output_sha256": "70a6be5321db87ac7e9fcbaefbd9b6e1c72628e04ba97d6d1d01fed66843946c",
+          "reasoning_characters": 660,
+          "reasoning_sha256": "841c574c9269d790f2d31225726c06b5d003bd4cd3c1c8e34d1cc030c7176f28",
+          "stream_sha256": "a695b6f1bb1de3d718411c8e82c00bd969f1be2c4395c06956594d3ac5e26b27",
+          "run": 1,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: edd1410bb1b01e271828970a84f5e8a0\n\nReturn a JSON array containing 50 objects. Each object must have exactly the integer fields side and tiles, where side runs from 9 through 58 and tiles is side multiplied by itself. Output only valid JSON with no Markdown fence or commentary."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 122,
+          "completion_tokens": 1103,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.278457,
+          "time_to_first_visible_seconds": 2.83488,
+          "time_to_last_output_seconds": 7.530168,
+          "decode_seconds": 7.251711,
+          "decode_tokens_per_second": 151.964,
+          "measured_sse_events": 156,
+          "wall_seconds": 7.579362,
+          "response_tail_seconds": 0.049194,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "[{\"size\":15,\"area\":225},{\"size\":16,\"area\":256},{\"size\":17,\"area\":289},{\"size\":18,\"area\":324},{\"size\":19,\"area\":361},{\"size\":20,\"area\":400},{\"size\":21,\"area\":441},{\"size\":22,\"area\":484},{\"size\":23,\"area\":529},{\"size\":24,\"area\":576},{\"size\":25,\"area\":625},{\"size\":26,\"area\":676},{\"size\":27,\"area\":729},{\"size\":28,\"area\":784},{\"size\":29,\"area\":841},{\"size\":30,\"area\":900},{\"size\":31,\"area\":961},{\"size\":32,\"area\":1024},{\"size\":33,\"area\":1089},{\"size\":34,\"area\":1156},{\"size\":35,\"area\":1225},{\"size\":36,\"area\":1296},{\"size\":37,\"area\":1369},{\"size\":38,\"area\":1444},{\"size\":39,\"area\":1521},{\"size\":40,\"area\":1600},{\"size\":41,\"area\":1681},{\"size\":42,\"area\":1764},{\"size\":43,\"area\":1849},{\"size\":44,\"area\":1936},{\"size\":45,\"area\":2025},{\"size\":46,\"area\":2116},{\"size\":47,\"area\":2209},{\"size\":48,\"area\":2304},{\"size\":49,\"area\":2401},{\"size\":50,\"area\":2500},{\"size\":51,\"area\":2601},{\"size\":52,\"area\":2704},{\"size\":53,\"area\":2809},{\"size\":54,\"area\":2916},{\"size\":55,\"area\":3025},{\"size\":56,\"area\":3136},{\"size\":57,\"area\":3249},{\"size\":58,\"area\":3364},{\"size\":59,\"area\":3481},{\"size\":60,\"area\":3600},{\"size\":61,\"area\":3721},{\"size\":62,\"area\":3844},{\"size\":63,\"area\":3969},{\"size\":64,\"area\":4096}]",
+          "output_characters": 1184,
+          "output_sha256": "5198643128664fb977908667378598aad90a156c0b3afe2b0331e1684dc5b137",
+          "reasoning_characters": 996,
+          "reasoning_sha256": "31926e815e3721806f055475ab2a1927d6a282321cad9de97667308d6f8ca01f",
+          "stream_sha256": "ec65cfa595c5cd5c399fd28c184b735a3295dedd3d2e92c0b1b0948e4e04fb3d",
+          "run": 2,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: 41e4a2718a8d7f8669a1e8bb25b64da7\n\nReturn a JSON array containing 50 objects. Each object must have exactly the integer fields size and area, where size runs from 15 through 64 and area is size multiplied by itself. Output only valid JSON with no Markdown fence or commentary."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 117,
+          "completion_tokens": 1181,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.27691,
+          "time_to_first_visible_seconds": 3.155087,
+          "time_to_last_output_seconds": 7.952765,
+          "decode_seconds": 7.675855,
+          "decode_tokens_per_second": 153.729,
+          "measured_sse_events": 160,
+          "wall_seconds": 8.00268,
+          "response_tail_seconds": 0.049915,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "[{\"rank\":25,\"score\":625},{\"rank\":26,\"score\":676},{\"rank\":27,\"score\":729},{\"rank\":28,\"score\":784},{\"rank\":29,\"score\":841},{\"rank\":30,\"score\":900},{\"rank\":31,\"score\":961},{\"rank\":32,\"score\":1024},{\"rank\":33,\"score\":1089},{\"rank\":34,\"score\":1156},{\"rank\":35,\"score\":1225},{\"rank\":36,\"score\":1296},{\"rank\":37,\"score\":1369},{\"rank\":38,\"score\":1444},{\"rank\":39,\"score\":1521},{\"rank\":40,\"score\":1600},{\"rank\":41,\"score\":1681},{\"rank\":42,\"score\":1764},{\"rank\":43,\"score\":1849},{\"rank\":44,\"score\":1936},{\"rank\":45,\"score\":2025},{\"rank\":46,\"score\":2116},{\"rank\":47,\"score\":2209},{\"rank\":48,\"score\":2304},{\"rank\":49,\"score\":2401},{\"rank\":50,\"score\":2500},{\"rank\":51,\"score\":2601},{\"rank\":52,\"score\":2704},{\"rank\":53,\"score\":2809},{\"rank\":54,\"score\":2916},{\"rank\":55,\"score\":3025},{\"rank\":56,\"score\":3136},{\"rank\":57,\"score\":3249},{\"rank\":58,\"score\":3364},{\"rank\":59,\"score\":3481},{\"rank\":60,\"score\":3600},{\"rank\":61,\"score\":3721},{\"rank\":62,\"score\":3844},{\"rank\":63,\"score\":3969},{\"rank\":64,\"score\":4096},{\"rank\":65,\"score\":4225},{\"rank\":66,\"score\":4356},{\"rank\":67,\"score\":4489},{\"rank\":68,\"score\":4624},{\"rank\":69,\"score\":4761},{\"rank\":70,\"score\":4900},{\"rank\":71,\"score\":5041},{\"rank\":72,\"score\":5184},{\"rank\":73,\"score\":5329},{\"rank\":74,\"score\":5476}]",
+          "output_characters": 1244,
+          "output_sha256": "0f2f191d9ff67cae907faa7b0a98cd61462677d15bc53bc6830622cce3b3f02a",
+          "reasoning_characters": 847,
+          "reasoning_sha256": "a14b26a9f01ab9597d6ca014d0974da19a48a3928c6bd160973554d54d28292f",
+          "stream_sha256": "1049bb2ba2e4526170976f03a821859da7f6da52c696b03ba80e3c1341e7ce5a",
+          "run": 3,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: a5293caa3e189acc3c42bccd0b8d8280\n\nReturn a JSON array containing 50 objects. Each object must have exactly the integer fields rank and score, where rank runs from 25 through 74 and score is rank multiplied by itself. Output only valid JSON with no Markdown fence or commentary."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 118,
+          "completion_tokens": 1197,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.27914,
+          "time_to_first_visible_seconds": 3.512953,
+          "time_to_last_output_seconds": 8.471101,
+          "decode_seconds": 8.191961,
+          "decode_tokens_per_second": 145.997,
+          "measured_sse_events": 172,
+          "wall_seconds": 8.520111,
+          "response_tail_seconds": 0.04901,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "[{\"value\":34,\"squared\":1156},{\"value\":35,\"squared\":1225},{\"value\":36,\"squared\":1296},{\"value\":37,\"squared\":1369},{\"value\":38,\"squared\":1444},{\"value\":39,\"squared\":1521},{\"value\":40,\"squared\":1600},{\"value\":41,\"squared\":1681},{\"value\":42,\"squared\":1764},{\"value\":43,\"squared\":1849},{\"value\":44,\"squared\":1936},{\"value\":45,\"squared\":2025},{\"value\":46,\"squared\":2116},{\"value\":47,\"squared\":2209},{\"value\":48,\"squared\":2304},{\"value\":49,\"squared\":2401},{\"value\":50,\"squared\":2500},{\"value\":51,\"squared\":2601},{\"value\":52,\"squared\":2704},{\"value\":53,\"squared\":2809},{\"value\":54,\"squared\":2916},{\"value\":55,\"squared\":3025},{\"value\":56,\"squared\":3136},{\"value\":57,\"squared\":3249},{\"value\":58,\"squared\":3364},{\"value\":59,\"squared\":3481},{\"value\":60,\"squared\":3600},{\"value\":61,\"squared\":3721},{\"value\":62,\"squared\":3844},{\"value\":63,\"squared\":3969},{\"value\":64,\"squared\":4096},{\"value\":65,\"squared\":4225},{\"value\":66,\"squared\":4356},{\"value\":67,\"squared\":4489},{\"value\":68,\"squared\":4624},{\"value\":69,\"squared\":4761},{\"value\":70,\"squared\":4900},{\"value\":71,\"squared\":5041},{\"value\":72,\"squared\":5184},{\"value\":73,\"squared\":5329},{\"value\":74,\"squared\":5476},{\"value\":75,\"squared\":5625},{\"value\":76,\"squared\":5776},{\"value\":77,\"squared\":5929},{\"value\":78,\"squared\":6084},{\"value\":79,\"squared\":6241},{\"value\":80,\"squared\":6400},{\"value\":81,\"squared\":6561},{\"value\":82,\"squared\":6724},{\"value\":83,\"squared\":6889}]",
+          "output_characters": 1401,
+          "output_sha256": "bf51a4fe068dd9047694c9597263062838abf93be6c05ea85cb86a0c3989309d",
+          "reasoning_characters": 875,
+          "reasoning_sha256": "a5482372f920eef2a813527b02fa531700112b2f97fb0bb2457267d3c174b5eb",
+          "stream_sha256": "fab0fff8dc00d53c74394c13d99d4cf5be32611b1d4a1ab227650bbbf1b60b52",
+          "run": 4,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: 2b485e4bb5f3fa673d45742b16d872ff\n\nReturn a JSON array containing 50 objects. Each object must have exactly the integer fields value and squared, where value runs from 34 through 83 and squared is value multiplied by itself. Output only valid JSON with no Markdown fence or commentary."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        },
+        {
+          "prompt_tokens": 113,
+          "completion_tokens": 1392,
+          "cached_prompt_tokens": 0,
+          "ttft_seconds": 0.291554,
+          "time_to_first_visible_seconds": 5.131923,
+          "time_to_last_output_seconds": 10.061602,
+          "decode_seconds": 9.770048,
+          "decode_tokens_per_second": 142.374,
+          "measured_sse_events": 208,
+          "wall_seconds": 10.11094,
+          "response_tail_seconds": 0.049338,
+          "stream_done_marker": true,
+          "finish_reason": "stop",
+          "output": "[{\"width\":46,\"cells\":2116},{\"width\":47,\"cells\":2209},{\"width\":48,\"cells\":2304},{\"width\":49,\"cells\":2401},{\"width\":50,\"cells\":2500},{\"width\":51,\"cells\":2601},{\"width\":52,\"cells\":2704},{\"width\":53,\"cells\":2809},{\"width\":54,\"cells\":2916},{\"width\":55,\"cells\":3025},{\"width\":56,\"cells\":3136},{\"width\":57,\"cells\":3249},{\"width\":58,\"cells\":3364},{\"width\":59,\"cells\":3481},{\"width\":60,\"cells\":3600},{\"width\":61,\"cells\":3721},{\"width\":62,\"cells\":3844},{\"width\":63,\"cells\":3969},{\"width\":64,\"cells\":4096},{\"width\":65,\"cells\":4225},{\"width\":66,\"cells\":4356},{\"width\":67,\"cells\":4489},{\"width\":68,\"cells\":4624},{\"width\":69,\"cells\":4761},{\"width\":70,\"cells\":4900},{\"width\":71,\"cells\":5041},{\"width\":72,\"cells\":5184},{\"width\":73,\"cells\":5329},{\"width\":74,\"cells\":5476},{\"width\":75,\"cells\":5625},{\"width\":76,\"cells\":5776},{\"width\":77,\"cells\":5929},{\"width\":78,\"cells\":6084},{\"width\":79,\"cells\":6241},{\"width\":80,\"cells\":6400},{\"width\":81,\"cells\":6561},{\"width\":82,\"cells\":6724},{\"width\":83,\"cells\":6889},{\"width\":84,\"cells\":7056},{\"width\":85,\"cells\":7225},{\"width\":86,\"cells\":7396},{\"width\":87,\"cells\":7569},{\"width\":88,\"cells\":7744},{\"width\":89,\"cells\":7921},{\"width\":90,\"cells\":8100},{\"width\":91,\"cells\":8281},{\"width\":92,\"cells\":8464},{\"width\":93,\"cells\":8649},{\"width\":94,\"cells\":8836},{\"width\":95,\"cells\":9025}]",
+          "output_characters": 1301,
+          "output_sha256": "a5f5313e3d837ddd68266a7738a6da6962cba1740d838ecf41560aa8c52c23ed",
+          "reasoning_characters": 1372,
+          "reasoning_sha256": "f2f9c891ec7a3b0c1cd9cc2ce3a10ed8efd1e8ed39f3d8e9b62e2a4bb4a39c49",
+          "stream_sha256": "27b21b97157fbf8b73b8c88f5d65c16c1bfbaea510d6e0fa1550ea47595948ef",
+          "run": 5,
+          "request": {
+            "model": "Inkling-2-Mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Work carefully and give a complete, technically precise answer. Do not mention benchmarking or the request nonce."
+              },
+              {
+                "role": "user",
+                "content": "Request nonce: 435906827edd090abbc6980ccbfc98b0\n\nReturn a JSON array containing 50 objects. Each object must have exactly the integer fields width and cells, where width runs from 46 through 95 and cells is width multiplied by itself. Output only valid JSON with no Markdown fence or commentary."
+              }
+            ],
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "seed": 20260905,
+            "max_tokens": 8192,
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            },
+            "reasoning_effort": "low"
+          },
+          "completion_validation": {
+            "valid": true
+          }
+        }
+      ],
+      "decode_tokens_per_second": {
+        "median": 151.964,
+        "minimum": 142.374,
+        "maximum": 156.061,
+        "p90": 156.061
+      },
+      "ttft_seconds": {
+        "median": 0.279,
+        "minimum": 0.277,
+        "maximum": 0.292,
+        "p90": 0.292
+      },
+      "time_to_last_output_seconds": {
+        "median": 7.953,
+        "minimum": 6.964,
+        "maximum": 10.062,
+        "p90": 10.062
+      },
+      "wall_seconds": {
+        "median": 8.003,
+        "minimum": 7.014,
+        "maximum": 10.111,
+        "p90": 10.111
+      },
+      "completion_gate": {
+        "passed": 5,
+        "total": 5
+      }
+    }
+  },
+  "duplicate_outputs": []
+}
