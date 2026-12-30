@@ -640,6 +640,71 @@ class SparkIndexPreviewTest(unittest.TestCase):
                 self.assertEqual(scores["fast"]["is_current_best"], winner)
                 self.assertEqual(json.dumps(runs), before)
 
+    def test_visible_probe_and_immutable_legacy_supplement(self):
+        from leaderboard import protocol6 as p6
+        from contextlib import redirect_stderr
+        import io
+        class Client:
+            def json(self, path, body):
+                if body.get("chat_template_kwargs") != {"enable_thinking": False} or "reasoning_effort" in body:
+                    raise AssertionError("missing or conflicting non-thinking request")
+                time.sleep(.01)
+                if body.get("logprobs"):
+                    raise ValueError("candidate traces are optional")
+                return dict(choices=[dict(message=dict(content="answer"), finish_reason="stop")])
+
+        settings = dict.fromkeys(p6.FIELDS, "test")
+        entry = dict(id="test", build_revision="a"*40)
+        result = dict(protocol=dict(version=6), model="test", execution=settings)
+        raw = json.dumps(result).encode()
+        receipt = p6.candidate(Client(), raw, entry["build_revision"], settings)
+        data = receipt["generation"]
+        self.assertEqual(data["probe"], "visible-v2")
+        p6.validate(data, data["nonce"], result["model"])
+        err = io.StringIO()
+        with redirect_stderr(err):
+            p6.report(data)
+        self.assertNotIn("WARNING", err.getvalue())
+        self.assertEqual(err.getvalue().count("8/8"), 2)
+        old = json.loads(json.dumps(receipt))
+        legacy = old["generation"]
+        legacy.pop("probe")
+        for row in legacy["rows"]:
+            for req, response in zip(p6.prompts(data["nonce"], p6.LEGACY), row["responses"]):
+                req["model"] = "test"
+                if row["mode"] == "trace":
+                    req.update(logprobs=True, top_logprobs=5)
+                response.update(request=p6.digest(req), reasoning="thinking", text="", finish="length")
+        with self.assertRaisesRegex(ValueError, "probe mismatch"):
+            p6.compare(data, legacy)
+        with self.assertRaisesRegex(ValueError, "invalid generation"):
+            p6.validate(dict(legacy, probe=p6.PROBE), data["nonce"], "test")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / "generation.json"
+            path.write_text(json.dumps(old))
+            def assess():
+                return p6.assess(folder, raw, entry, result, {})
+            self.assertEqual(assess()["status"], "no usable load")
+            with redirect_stderr(err):
+                p6.report(legacy)
+            self.assertEqual(err.getvalue().count("WARNING"), 2)
+            self.assertIn("16 ordinary replies included reasoning", err.getvalue())
+            receipt["original_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            supplement = folder / p6.SUPPLEMENT
+            supplement.write_text(json.dumps(receipt))
+            self.assertEqual(assess()["status"], "awaiting reference")
+            data["rows"][0]["responses"][0]["text"] = ""
+            data["rows"][3]["responses"][0].update(start_s=0, end_s=0)
+            supplement.write_text(json.dumps(receipt))
+            checks = assess()["readiness"]
+            self.assertEqual(checks["1"]["paired"], 7)
+            self.assertFalse(checks["4"]["overlap"])
+            self.assertEqual(assess()["status"], "no usable load")
+            path.write_text(json.dumps(old) + "\n")
+            with self.assertRaisesRegex(ValueError, "bind original"):
+                assess()
+
     def test_generation_review_binding_and_trace_divergence(self):
         from leaderboard import protocol6 as p6, sparkindex24
         class Client:

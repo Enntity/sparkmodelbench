@@ -805,6 +805,13 @@ def build(check_only=False, require_families=False, evidence_since=None):
         if frozen:
             print(f"VALIDATION ERROR: frozen protocol receipts changed: {frozen.strip()}", file=sys.stderr)
             return 1
+        # A corrected capture sits beside the original, even for an older protocol.
+        originals = subprocess.check_output(
+            ["git", "diff", "--name-only", "--diff-filter=MDT", "--no-renames", evidence_since, "--",
+             "leaderboard/runs/*/generation.json"], cwd=ROOT, text=True)
+        if originals:
+            print(f"VALIDATION ERROR: preserve the original generation receipt: {originals.strip()}", file=sys.stderr)
+            return 1
         paths = subprocess.check_output(
             ["git", "diff", "--name-only", "-z", evidence_since, "--", "leaderboard/runs/*/result.json"],
             cwd=ROOT, text=True)
