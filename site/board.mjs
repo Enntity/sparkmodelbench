@@ -161,6 +161,29 @@ export function latest(board, state) {
 }
 
 const versionsOf = (board, e) => [...board.byId.values()].filter((x) => x.familyKey === e.familyKey && x.model === e.model && x.tier === e.tier);
+
+// The comparison belongs to one run, even when two releases share a display name.
+export function decodeBadge(score) {
+  if (!score) return null;
+  const g = score.generation;
+  const badge = (label, about) => ({ label, about });
+  if (!g) return badge(`P${score.protocol} · No decode receipt`, "This run has no generation receipt for decode fidelity. Decode speed is measured separately.");
+  if (score.measured_decode > 0) return badge(`Decode scored ${score.measured_decode}/2`, "Serial and four-client comparisons score independently. A measured zero still counts.");
+  if (g.status === "no usable load") return badge("Decode · Incomplete capture", "Neither load had all eight usable reply pairs and the required client overlap.");
+  if (g.status === "awaiting reference") return badge("Decode · Needs reference", "At least one load has usable reply pairs. An independent reference is still needed.");
+  if (g.status !== "reviewed") return badge("Decode · Pending review", "The comparison needs maintainer review before it can earn points.");
+  const eligible = Object.entries(g.profiles).filter(([width]) => {
+    const r = g.readiness[width];
+    return r.overlap && r.paired === r.expected;
+  });
+  if (eligible.length && eligible.every(([, p]) => p.stable < p.expected)) {
+    const counts = eligible.map(([width, p]) => `${width === "1" ? "Serial" : "Four clients"} ${p.stable}/${p.expected}`).join(", ");
+    return badge(eligible.some(([, p]) => p.stable) ? "Decode · Unstable reference" : "Decode · No stable reference",
+      `Stable reference traces — ${counts}. Each load needs all eight. The engine's agreement is unknown.`);
+  }
+  return badge("Decode · Incomplete comparison", "No load met all reply, reference and client overlap requirements.");
+}
+
 const partsOf = (e) => (e.preview ? PREVIEW_PARTS : PARTS).map(([key, label, max]) => {
   const value = (e.preview?.pillars ?? e.pillars)[key];
   return { key, label, max, points: one(value), share: value / max };
@@ -169,7 +192,11 @@ const partsOf = (e) => (e.preview ? PREVIEW_PARTS : PARTS).map(([key, label, max
 // What opens under a row.
 export function details(board, e) {
   const versions = versionsOf(board, e);
+  const newer = e.preview && !e.preview.generation && e.package && versions
+    .filter((v) => v.package === e.package && v.full === e.full && v.date > e.date && v.preview?.generation)
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
   return {
+    newerDecode: newer && { id: newer.id, protocol: newer.preview.protocol, date: newer.date, badge: decodeBadge(newer.preview) },
     points: partsOf(e),
     setup: [e.full, e.base ? `Base engine · ${e.base}` : "", e.variant === e.model ? "" : e.variant, e.setup, e.context ? `${whole(e.context)} token context` : ""].filter(Boolean),
     cautions: [...cautionsFor(e), ...COLUMNS.filter((c) => e.stars[c.field]).map((c) => `* ${e.stars[c.field]}`)],

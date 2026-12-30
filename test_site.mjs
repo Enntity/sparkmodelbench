@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { FACTS, USES, clock, loadBoard, menu, readLink, view, writeLink, written } from "./site/picks.mjs";
-import { COLUMNS, boardView, details, latest, opensBoard, readBoard, scoreLink, writeBoard } from "./site/board.mjs";
+import { COLUMNS, boardView, decodeBadge, details, latest, opensBoard, readBoard, scoreLink, writeBoard } from "./site/board.mjs";
 
 const data = JSON.parse(readFileSync(new URL("./site/data/leaderboard.json", import.meta.url)));
 const board = loadBoard(data);
@@ -732,6 +732,50 @@ test("SparkIndex 2.4 uses its own representatives in the board, feed and picks",
   assert.equal(stable.byId.get("a").index, 80);
   assert.equal(stable.groups[0].engines[0].id, "a");
   assert.equal(readBoard("?run=a", preview).older, true);
+});
+
+test("decode badges distinguish evidence gaps and a scored zero", () => {
+  assert.equal(decodeBadge(undefined), null);
+  assert.equal(decodeBadge({protocol: 5}).label, "P5 · No decode receipt");
+  const label = (status) => decodeBadge({ generation: { status } }).label;
+  assert.match(label("no usable load"), /Incomplete capture/);
+  assert.match(label("awaiting reference"), /Needs reference/);
+  assert.match(label("awaiting review"), /Pending review/);
+  const reply = { paired: 8, expected: 8, overlap: true };
+  const profile = { stable: 0, expected: 8, overlap: true, agreement: null };
+  const generation = { status: "reviewed", readiness: { 1: reply, 4: reply },
+    profiles: { 1: { ...profile }, 4: { ...profile } } };
+  assert.match(decodeBadge({ generation }).label, /No stable reference/);
+  generation.profiles[1].stable = 4;
+  generation.profiles[4].stable = 1;
+  assert.match(decodeBadge({ generation }).about, /Serial 4\/8, Four clients 1\/8/);
+  generation.profiles[4] = { ...profile, stable: 8, overlap: false };
+  assert.match(decodeBadge({ generation }).label, /Incomplete comparison/);
+  for (const count of [1, 2]) {
+    generation.profiles[count === 1 ? 1 : 4] = { ...profile, stable: 8, agreement: 0 };
+    assert.equal(decodeBadge({ generation, measured_decode: count }).label, `Decode scored ${count}/2`);
+  }
+});
+
+test("an older result links to the same release's separate capture without borrowing its evidence", () => {
+  const release = { package: "org/engine", engine_display: "Engine 1.0" };
+  const runs = [run("old", release), run("new", { ...release, date: "2026-01-03", is_current_best: false })];
+  const pillars = { quality: 25, lookup: 10, prompt: 8, generation: 0, features: 15, speed: 22 };
+  const score = { total: 80, total_exact: 80, pillars, measured_decode: 0 };
+  const fixture = { runs, sparkindex_24: {
+    old: { ...score, protocol: 2, is_current_best: true },
+    new: { ...score, protocol: 6, is_current_best: false, generation: { status: "reviewed",
+      readiness: { 1: { paired: 8, expected: 8, overlap: true } }, profiles: { 1: { stable: 4, expected: 8 } } } },
+  } };
+  const preview = loadBoard(fixture, true), stable = loadBoard(fixture);
+  const older = preview.byId.get("old"), newer = preview.byId.get("new");
+  assert.equal(decodeBadge(older.preview).label, "P2 · No decode receipt");
+  assert.equal(details(preview, older).newerDecode.id, newer.id);
+  assert.equal(details(preview, older).newerDecode.badge.label, "Decode · Unstable reference");
+  assert.ok(!details(preview, newer).newerDecode);
+  assert.ok(!details(stable, stable.byId.get("old")).newerDecode);
+  assert.ok(!details(preview, { ...older, package: "different" }).newerDecode);
+  assert.ok(!details(preview, { ...older, full: "different" }).newerDecode);
 });
 
 test("revised preview shows six independent components, reconciled for every row", () => {
