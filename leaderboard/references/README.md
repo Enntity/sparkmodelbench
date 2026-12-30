@@ -16,3 +16,16 @@ We kept the original result, settings and speed measurements in each run directo
 
 * SparkInkling 0.5.6 used `bash start.sh --mode strict up` and `bash start.sh --mode spark up` with image `ghcr.io/enntity/atlas-sparkinkling@sha256:b04155731cbbefa89b8aae473b54618038b5fa2173f582e9dc35e61f32011a48`. [Strict](../runs/inkling-sparkinkling-056-strict-p6/answers.json) consistently missed the first long lookup. [Spark](../runs/inkling-sparkinkling-056-spark-p6/answers.json) matched all 32 replies.
 * [Tessera 0.8.25 bit325](../runs/inkling-kindlingai-tessera-v0825-bit325-tp1/answers.json) used the [submitted arm64 binary, recipe and model](../runs/inkling-kindlingai-tessera-v0825-bit325-tp1/entry.json), with local paths for offline operation. All eight serial pairs completed. A length stop on the long stack task left seven valid pairs at four clients. Only the serial comparison earns points.
+
+## Qwen4-35B-A3B
+
+[Reference and all three passes](Qwen4-35B-A3B-answers-v3.json) · [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c93e56b88723044caa5fb44d752795e41f7a0cc8) · vLLM 0.36.0 with original BF16 weights on one NVIDIA GB10.
+
+The nonthinking pilot missed Python reverse iteration and stack order. Low reasoning effort passed the pilot but reversed stack order after a restart. We clarified “top (newest) to bottom (oldest)” without changing the key. Three diagnostic calls matched. After freezing this wording we collected eight correct answers on each of three newly started servers. The last two starts used ordinary calls. Only visible answer bytes are compared.
+
+### SparkQwen 0.9.3
+
+We ran `bash start.sh --model qwen4 --mode strict up` and `bash start.sh --model qwen4 --mode spark up` separately on one GB10, using the [original release](https://github.com/Enntity/sparkqwen/tree/24a2188d24412cd4ae2c7f553aa699330d9f8c07) and `ghcr.io/enntity/atlas-sparkqwen@sha256:2a3c204755f67181b1a5b988ce6718de0500a8b52915e3fa3b682c554f5aaaa1`.
+
+* [Strict, official FP8](../runs/qwen4-35b-a3b-sparkqwen-strict-093-p6/answers.json) matched all 16 serial replies. Both four-client passes hit the token limit on the first long lookup without a final answer. That load earns zero.
+* [Spark, NVFP4](../runs/qwen4-35b-a3b-sparkqwen-spark-093-p6/answers.json) matched all 32 replies.
