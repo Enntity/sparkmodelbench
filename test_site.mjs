@@ -738,13 +738,13 @@ test("medals and disclosures are separate from actual points in the active score
   const engine = { weights: { official: true }, support: { limited: true, summary: "Context limited",
     descriptions: { context: "Context limited" } }, taskPoints: 16, gatePoints: 5 };
   const row = { engine, warnings: [{ icon: "drift" }], awards: [{ icon: "code" }, { icon: "tasks" }] };
-  const icons = (group, official = false) => badgeGroups(row, official)[group].map((b) => b.icon);
+  const icons = (group) => badgeGroups(row)[group].map((b) => b.icon);
   assert.deepEqual(icons("medals"), ["code"]);
   assert.deepEqual(icons("positive"), ["tasks"]);
   assert.match(badgeGroups(row).positive[0].about, /\+16\.0/);
   assert.deepEqual(icons("negative"), []);
-  assert.deepEqual(icons("neutral"), ["shield", "features", "drift"]);
-  assert.deepEqual(icons("neutral", true), ["features", "drift"]);
+  assert.deepEqual(icons("shield"), ["shield"]);
+  assert.deepEqual(icons("neutral"), ["features", "drift"]);
   engine.preview = { protocol: 5, pillars: { quality: 25, generation: 0, features: 12 }, deductions: { context: 3 } };
   assert.match(badgeGroups(row).positive[0].about, /\+20\.0/);
   assert.deepEqual(icons("negative"), ["features"]);
@@ -760,8 +760,8 @@ test("medals and disclosures are separate from actual points in the active score
   engine.preview.generation.readiness = {};
   assert.deepEqual(icons("positive"), ["tasks", "features", "decode"]);
   engine.preview.pillars.generation = 0;
-  assert.deepEqual(icons("neutral"), ["shield", "decode", "drift"]);
-  assert.equal(badgeGroups(row).neutral[1].label, "Decode scored 2/2");
+  assert.deepEqual(icons("neutral"), ["decode", "drift"]);
+  assert.equal(badgeGroups(row).neutral[0].label, "Decode scored 2/2");
 });
 
 test("all feed badges have artwork and accessible copy in both scoring views", () => {
@@ -770,6 +770,8 @@ test("all feed badges have artwork and accessible copy in both scoring views", (
     const b = loadBoard(data, preview);
     for (const row of latest(b, readBoard("", b))) {
       const groups = badgeGroups(row);
+      assert.deepEqual(groups.shield.map((b) => b.icon), row.engine.weights.official ? ["shield"] : []);
+      assert.ok(!groups.neutral.some((b) => b.icon === "shield"));
       assert.equal(groups.negative.length, Number(Object.values(row.engine.preview?.deductions ?? {}).some((v) => v > 0)));
       assert.ok(groups.medals.every((a) => /^(Best|Fastest)/.test(a.label)));
       assert.ok(groups.positive.every((a) => /\+\d/.test(a.about)));
