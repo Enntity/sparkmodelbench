@@ -29,6 +29,16 @@ def write(path, value):
     tmp.replace(path)
 
 
+def write_generation(out, client, raw, revision, settings, original=None):
+    receipt = protocol6.candidate(client, raw, revision, settings)
+    name = "generation.json"
+    if original is not None and original.exists():
+        receipt["original_sha256"] = hashlib.sha256(original.read_bytes()).hexdigest()
+        name = protocol6.SUPPLEMENT
+    write(out / name, receipt)
+    protocol6.report(receipt["generation"])
+
+
 def revision(path):
     return subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
 
@@ -111,12 +121,20 @@ def main():
                     p.error("supplement must match the original build revision")
             if prior.get("protocol", {}).get("version") == 6 and settings != prior.get("execution"):
                 p.error("supplement must match the original execution profile")
+            original = args.supplement_result.parent / "generation.json"
+            if original.exists():
+                previous = protocol6.read_candidate(original, raw, {"build_revision": args.build_revision}, prior)
+                if previous["generation"].get("probe", protocol6.LEGACY) != protocol6.LEGACY:
+                    p.error("current generation probe already captured. Request review of the existing receipt")
+                if settings != previous["execution"]:
+                    p.error("supplement must match the original execution profile")
         out.mkdir(parents=True, exist_ok=False)
         if args.capabilities:
             write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
                   raw, args.build_revision, args.skip_feature))
         if args.protocol == 6:
-            write(out / "generation.json", protocol6.candidate(client, raw, args.build_revision, settings))
+            write_generation(out, client, raw, args.build_revision, settings,
+                             args.supplement_result.parent / "generation.json")
         return 0
     out.mkdir(parents=True, exist_ok=False)
     trial = args.trial or secrets.token_hex(12)
@@ -225,7 +243,7 @@ def main():
     if args.protocol == 6:
         result["telemetry"] = monitor.finish()
         write(summary, result)
-        write(out / "generation.json", protocol6.candidate(client, summary.read_bytes(), args.build_revision, settings))
+        write_generation(out, client, summary.read_bytes(), args.build_revision, settings)
     if args.capabilities:
         write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
               summary.read_bytes(), args.build_revision, args.skip_feature))

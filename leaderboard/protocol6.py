@@ -8,12 +8,17 @@ import math
 from pathlib import Path
 import re
 import subprocess
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = json.loads((ROOT / "protocol.json").read_text())["generation"]
+# Separate from the ranked plan so a supplement never rewrites result.json.
+PROBE = "visible-v2"
+LEGACY = "default-v1"
+SUPPLEMENT = "generation_supplement.json"
 REVIEWS = json.loads(Path(__file__).with_name("generation_reviews.json").read_text())
 FIELDS = ("weights", "kv", "experts", "activation_pruning", "attention", "lm_head",
           "draft_verification", "prefill_vs_decode", "batching")
@@ -69,7 +74,9 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-def prompts(nonce):
+def prompts(nonce, probe=PROBE):
+    if probe not in (LEGACY, PROBE):
+        raise ValueError("unknown generation probe")
     # Same four domains as Christopher Owen's determinism lane. Vary the
     # actual problem, not just a suffix. Keep challenges independent of timings.
     for rows, limit in zip(PLAN["prompt_rows"], PLAN["outputs"]):
@@ -81,9 +88,13 @@ def prompts(nonce):
                        f"Write a JSON array of records with consecutive ids starting at {n} and squared values.",
                        f"Write a C ring buffer of capacity {n}, with comments and a usage example.")[i]
             context = "".join(f"record {j} {digest([seed, j])[:12]}\n" for j in range(rows))
-            yield dict(messages=[{"role": "user", "content": f"Session {seed[:16]}\n{context}{problem} "
+            body = dict(messages=[{"role": "user", "content": f"Session {seed[:16]}\n{context}{problem} "
                                   "Give a long, detailed answer. Start immediately."}],
                        temperature=0, top_p=1, max_tokens=limit, stream=False)
+            if probe == PROBE:
+                # Do not send a competing reasoning_effort, even for portable runs.
+                body["chat_template_kwargs"] = {"enable_thinking": False}
+            yield body
 
 
 def capture(client, model, nonce):
@@ -119,7 +130,7 @@ def capture(client, model, nonce):
                     barrier = threading.Barrier(width)
                     batch.extend(pool.map(one, requests[pos:pos + width]))
             rows.append(dict(width=width, mode=mode, responses=batch))
-    return dict(plan=PLAN, nonce=nonce, model=model, rows=rows)
+    return dict(probe=PROBE, plan=PLAN, nonce=nonce, model=model, rows=rows)
 
 
 def challenge(result, raw):
@@ -137,13 +148,14 @@ def validate(record, nonce, model):
     if (not re.fullmatch("[a-f0-9]{32}", nonce) or record["nonce"] != nonce
             or record["model"] != model or record["plan"] != PLAN):
         raise ValueError("generation identity or workload differs")
+    probe = record.get("probe", LEGACY)
     rows = iter(record["rows"])
     for width in PLAN["groups"]:
         for mode in ["plain"] * PLAN["repeats"] + ["trace"]:
             row = next(rows, None)
             if not row or row["width"] != width or row["mode"] != mode:
                 raise ValueError("missing generation batch")
-            for prompt, item in zip(prompts(nonce), row["responses"], strict=True):
+            for prompt, item in zip(prompts(nonce, probe), row["responses"], strict=True):
                 body = dict(prompt, model=model)
                 if mode == "trace":
                     body.update(logprobs=True, top_logprobs=PLAN["top_logprobs"])
@@ -158,7 +170,7 @@ def validate(record, nonce, model):
 def plain(row):
     if (row.get("error") or row.get("finish") not in ("stop", "length")
             or not isinstance(row.get("text"), str) or not row["text"].strip()
-            or row.get("reasoning")):
+            or row.get("reasoning") or row["text"].lstrip().startswith("<think>")):
         return None
     return row["text"].encode()
 
@@ -196,8 +208,53 @@ def agreement(a, b, tokens):
     return len(tokens)
 
 
+def overlap(batch, width):
+    return all(max(i["start_s"] for i in batch[j:j+width]) <
+               min(i["end_s"] for i in batch[j:j+width])
+               for j in range(0, len(batch), width))
+
+
+def readiness(data):
+    """Check only candidate requirements. Traces on this side are optional."""
+    checks = {}
+    for width in PLAN["groups"]:
+        a, b = [r["responses"] for r in data["rows"] if r["width"] == width and r["mode"] == "plain"]
+        paired = sum(bool(plain(x) and plain(y)) for x, y in zip(a, b, strict=True))
+        checks[str(width)] = dict(paired=paired, expected=len(a),
+                                  reasoning=sum(bool(i.get("reasoning") or
+                                      str(i.get("text", "")).lstrip().startswith("<think>")) for i in a+b),
+                                  overlap=width == 1 or all(overlap(row, width) for row in (a, b)))
+    return checks
+
+
+def report(data, reference=None):
+    for width, check in readiness(data).items():
+        label = "serial" if width == "1" else "four clients"
+        problems = []
+        if check["paired"] != check["expected"]:
+            problems.append(f'{check["reasoning"]} ordinary replies included reasoning'
+                            if check["reasoning"] else "missing, empty or failed ordinary replies")
+        if not check["overlap"]:
+            problems.append("requests did not overlap")
+        if reference is not None:
+            profile = reference[width]
+            if profile["stable"] != profile["expected"]:
+                problems.append(f'{profile["stable"]}/{profile["expected"]} stable reference traces')
+            if not profile["overlap"]:
+                problems.append("reference or candidate missing overlap")
+        print(f'Decode fidelity ({label}): {check["paired"]}/{check["expected"]} usable pairs.',
+              file=sys.stderr, flush=True)
+        if problems:
+            print("WARNING: this load cannot earn decode credit. " + ". ".join(problems) +
+                  ". Inspect errors, finish reasons and visible text. Check that the endpoint honors "
+                  "chat_template_kwargs.enable_thinking=false. Preserve the receipt. "
+                  "See docs/protocol6.md before collecting a separate supplement.", file=sys.stderr, flush=True)
+
+
 def compare(candidate, reference):
     """The two ordinary generations determine credit. Traces are diagnostic."""
+    if candidate.get("probe", LEGACY) != reference.get("probe", LEGACY):
+        raise ValueError("generation probe mismatch")
     profiles = {}
     for width in PLAN["groups"]:
         def batches(record):
@@ -237,16 +294,39 @@ def compare(candidate, reference):
             return round(sum(values) / len(values), 6) if values else None
         expected = len(baseline)
         # A serial fallback or an admission failure cannot establish C4 parity.
-        def overlap(batch):
-            return all(max(i["start_s"] for i in batch[j:j+width]) <
-                       min(i["end_s"] for i in batch[j:j+width])
-                       for j in range(0, expected, width))
-        concurrent = width == 1 or all(overlap(batch) for batch in (a, b, x, y))
+        concurrent = width == 1 or all(overlap(batch, width) for batch in (a, b, x, y))
         profiles[str(width)] = dict(stable=len(stable), compared=len(matches), expected=expected,
                                     overlap=concurrent, agreement=mean(matches) if concurrent and len(matches) == expected else None,
                                     repeat=mean(repeat), trace_parity=mean(parity),
                                     shared_tv=mean(tv), delta_nll=mean(deltas), paired_tokens=len(deltas))
     return profiles
+
+
+def read_candidate(source, raw, entry, result):
+    receipt = json.loads(source.read_text())
+    if (receipt["result_sha256"] != hashlib.sha256(raw).hexdigest()
+            or not re.fullmatch(r"[0-9a-fA-F]{40}|sha256:[0-9a-fA-F]{64}", receipt["build_revision"])
+            or (entry.get("build_revision") and receipt["build_revision"] != entry["build_revision"])):
+        raise ValueError("generation supplement must match result and build")
+    execution = disclosure(receipt["execution"])
+    if result.get("protocol", {}).get("version") == 6 and execution != result["execution"]:
+        raise ValueError("execution profile changed")
+    validate(receipt["generation"], challenge(result, raw), result["model"])
+    return receipt
+
+
+def selected(folder, raw, entry, result):
+    original = read_candidate(folder / "generation.json", raw, entry, result)
+    if not (folder / SUPPLEMENT).exists():
+        return original
+    new = read_candidate(folder / SUPPLEMENT, raw, entry, result)
+    if (original["generation"].get("probe", LEGACY) != LEGACY
+            or new["generation"].get("probe") != PROBE
+            or new["build_revision"] != original["build_revision"]
+            or new["execution"] != original["execution"]
+            or new.get("original_sha256") != hashlib.sha256((folder / "generation.json").read_bytes()).hexdigest()):
+        raise ValueError("generation supplement must bind original receipt, probe and configuration")
+    return new
 
 
 def assess(folder, raw, entry, result, reviews=None):
@@ -257,20 +337,15 @@ def assess(folder, raw, entry, result, reviews=None):
     source = folder / "generation.json"
     ref = folder / "generation_reference.json"
     if not source.exists():
-        if p6 or approved or ref.exists():
+        if p6 or approved or ref.exists() or (folder / SUPPLEMENT).exists():
             raise ValueError("missing generation.json")
         return None
-    receipt = json.loads(source.read_text())
-    if (receipt["result_sha256"] != hashlib.sha256(raw).hexdigest()
-            or not re.fullmatch(r"[0-9a-fA-F]{40}|sha256:[0-9a-fA-F]{64}", receipt["build_revision"])
-            or (entry.get("build_revision") and receipt["build_revision"] != entry["build_revision"])):
-        raise ValueError("generation supplement must match result and build")
-    execution = disclosure(receipt["execution"])
-    if p6 and execution != result["execution"]:
-        raise ValueError("execution profile changed")
+    receipt = selected(folder, raw, entry, result)
     data = receipt["generation"]
-    validate(data, challenge(result, raw), result["model"])
-    summary = dict(execution=execution, status="awaiting reference",
+    checks = readiness(data)
+    ready = any(c["paired"] == c["expected"] and c["overlap"] for c in checks.values())
+    summary = dict(execution=receipt["execution"], probe=data.get("probe", LEGACY),
+                   readiness=checks, status="awaiting reference" if ready else "no usable load",
                    errors=sum(bool(i.get("error")) for r in data["rows"] for i in r["responses"]))
     if not ref.exists():
         if approved:
@@ -349,7 +424,6 @@ def timeline(folder, result):
 if __name__ == "__main__":
     import argparse
     import os
-    import sys
     sys.path.insert(0, str(ROOT / "upstream/rigmark"))
     import bench
 
@@ -371,11 +445,15 @@ if __name__ == "__main__":
     else:
         if not all((args.base_url, args.model, args.revision)):
             parser.error("supply reference --base-url, --model and --revision")
-        receipt = json.loads((args.folder / "generation.json").read_text())
+        raw = (args.folder / "result.json").read_bytes()
+        entry = json.loads((args.folder / "entry.json").read_text())
+        receipt = selected(args.folder, raw, entry, json.loads(raw))
         data = receipt["generation"]
-        validate(data, data["nonce"], data["model"])
+        if data.get("probe") != PROBE:
+            parser.error("collect a visible-v2 generation supplement before recording a reference")
         client = bench.Client(bench.validate_base_url(args.base_url), os.getenv("OPENAI_API_KEY", ""), 300)
         baseline = capture(client, args.model, data["nonce"])
+        report(baseline, compare(data, baseline))
         with (args.folder / "generation_reference.json").open("x") as output:
             json.dump(dict(candidate=digest(receipt), revision=args.revision, generation=baseline),
                       output, allow_nan=False)
