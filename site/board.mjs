@@ -185,7 +185,7 @@ export function decodeBadge(score) {
 }
 
 // A category win carries no bonus. Only the active score can award or deduct points.
-export function badgeGroups({ engine: e, awards, warnings }, official) {
+export function badgeGroups({ engine: e, awards, warnings }) {
   const medals = [], positive = [], negative = [], neutral = [];
   const score = e.preview;
   for (const award of awards) {
@@ -195,7 +195,7 @@ export function badgeGroups({ engine: e, awards, warnings }, official) {
       (points > 0 ? positive : neutral).push({ ...award, about: `${award.about} · +${one(points)} points for task checks` });
     }
   }
-  if (e.weights.official && !official) neutral.push({ icon: "shield", label: e.weights.label, about: e.weights.says });
+  const shield = e.weights.official ? [{ icon: "shield", label: e.weights.label, about: e.weights.says }] : [];
   if (e.weights.published) neutral.push({ icon: "package", label: e.weights.label, about: e.weights.says });
 
   const costs = Object.entries(score?.deductions ?? {}).filter(([, cost]) => cost > 0);
@@ -221,7 +221,7 @@ export function badgeGroups({ engine: e, awards, warnings }, official) {
   }
   if (e.unavailable) neutral.push({ icon: "lock", label: e.unavailable, about: "The tested build is unavailable for download." });
   neutral.push(...warnings);
-  return { medals, positive, negative, neutral };
+  return { shield, medals, positive, negative, neutral };
 }
 
 const partsOf = (e) => (e.preview ? PREVIEW_PARTS : PARTS).map(([key, label, max]) => {
