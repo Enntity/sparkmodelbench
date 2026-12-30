@@ -734,26 +734,34 @@ test("SparkIndex 2.4 uses its own representatives in the board, feed and picks",
   assert.equal(readBoard("?run=a", preview).older, true);
 });
 
-test("badge groups separate strengths, limitations and missing decode evidence", () => {
-  const engine = { weights: { official: true }, support: { complete: false, limited: true, summary: "Context limited" } };
-  const row = { engine, warnings: [{ icon: "drift", label: "Predictions drift" }], awards: [] };
+test("medals and disclosures are separate from actual points in the active score", () => {
+  const engine = { weights: { official: true }, support: { limited: true, summary: "Context limited",
+    descriptions: { context: "Context limited" } }, taskPoints: 16, gatePoints: 5 };
+  const row = { engine, warnings: [{ icon: "drift" }], awards: [{ icon: "code" }, { icon: "tasks" }] };
   const icons = (group, official = false) => badgeGroups(row, official)[group].map((b) => b.icon);
-  assert.deepEqual(icons("positive"), ["shield"]);
-  assert.deepEqual(icons("positive", true), []);
-  assert.deepEqual(icons("negative"), ["features", "drift"]);
-  engine.preview = { protocol: 5 };
-  assert.match(badgeGroups(row).negative.find((b) => b.icon === "decode").label, /No decode receipt/);
-  engine.preview = { measured_decode: 1, pillars: { generation: 6 },
-    generation: { status: "reviewed", readiness: { 4: { incomplete: ["ordered lookup (token limit)"] } } } };
-  const gap = badgeGroups(row).negative.find((b) => b.icon === "decode");
-  assert.match(gap.about, /6.0\/12.*Four clients.*ordered lookup/);
+  assert.deepEqual(icons("medals"), ["code"]);
+  assert.deepEqual(icons("positive"), ["tasks"]);
+  assert.match(badgeGroups(row).positive[0].about, /\+16\.0/);
+  assert.deepEqual(icons("negative"), []);
+  assert.deepEqual(icons("neutral"), ["shield", "features", "drift"]);
+  assert.deepEqual(icons("neutral", true), ["features", "drift"]);
+  engine.preview = { protocol: 5, pillars: { quality: 25, generation: 0, features: 12 }, deductions: { context: 3 } };
+  assert.match(badgeGroups(row).positive[0].about, /\+20\.0/);
+  assert.deepEqual(icons("negative"), ["features"]);
+  assert.match(badgeGroups(row).negative[0].about, /−3\.00 Context limited/);
+  assert.match(badgeGroups(row).neutral.find((b) => b.icon === "decode").label, /No decode receipt/);
+  Object.assign(engine.preview, { measured_decode: 1, deductions: {}, pillars: { quality: 25, features: 15, generation: 6 },
+    generation: { status: "reviewed", readiness: { 4: { incomplete: ["ordered lookup (token limit)"] } } } });
+  assert.deepEqual(icons("negative"), []);
+  const gap = badgeGroups(row).positive.find((b) => b.icon === "decode");
+  assert.match(gap.about, /\+6\.0\/12.*Four clients.*ordered lookup/);
   engine.support = { complete: true, summary: "Full features" };
   engine.preview.measured_decode = 2;
   engine.preview.generation.readiness = {};
-  assert.deepEqual(icons("positive"), ["shield", "features", "decode"]);
+  assert.deepEqual(icons("positive"), ["tasks", "features", "decode"]);
   engine.preview.pillars.generation = 0;
-  assert.deepEqual(icons("negative"), ["decode", "drift"]);
-  assert.equal(badgeGroups(row).negative[0].label, "Decode scored 2/2");
+  assert.deepEqual(icons("neutral"), ["shield", "decode", "drift"]);
+  assert.equal(badgeGroups(row).neutral[1].label, "Decode scored 2/2");
 });
 
 test("all feed badges have artwork and accessible copy in both scoring views", () => {
@@ -761,7 +769,11 @@ test("all feed badges have artwork and accessible copy in both scoring views", (
   for (const preview of [false, true]) {
     const b = loadBoard(data, preview);
     for (const row of latest(b, readBoard("", b))) {
-      const badges = Object.values(badgeGroups(row)).flat();
+      const groups = badgeGroups(row);
+      assert.equal(groups.negative.length, Number(Object.values(row.engine.preview?.deductions ?? {}).some((v) => v > 0)));
+      assert.ok(groups.medals.every((a) => /^(Best|Fastest)/.test(a.label)));
+      assert.ok(groups.positive.every((a) => /\+\d/.test(a.about)));
+      const badges = Object.values(groups).flat();
       assert.equal(badges.filter((a) => a.icon === "decode").length, Number(!!row.engine.preview));
       for (const { icon, label, about } of badges) {
         assert.ok(html.includes(`id="badge-${icon}"`), icon);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=18";
-import { COLUMNS, PREVIEW_PARTS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=19";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=19";
+import { COLUMNS, PREVIEW_PARTS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=20";
 import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=11";
 
@@ -219,11 +219,15 @@ const icon = (name) => `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
 const partsBar = (parts) => `<i class="parts" title="${parts.map((p) => `${p.label} ${p.points} of ${p.max}`).join("\n")}">${parts.map((p) => `<i style="width: ${p.share * p.max}%; --part: var(--${p.key})"></i>`).join("")}</i>`;
 
 const medalOr = (medal, place) => (medal ? `<span class="medal" title="${medal[0].toUpperCase() + medal.slice(1)} medal">${icon("medal")}${place}</span>` : place);
-function chips(row) {
-  const { positive, negative } = badgeGroups(row, state.official);
+function rowBadges(row) {
+  const { medals, positive, negative, neutral } = badgeGroups(row, state.official);
+  const prize = (b) => `<svg aria-hidden="true" viewBox="0 0 28 34"><use href="#prize"/><use href="#badge-${b.icon}" x="6" y="6" width="16" height="16"/></svg>`;
   const group = (badges, kind, label) => badges.length ? `<span class="badges ${kind}" role="group" aria-label="${label}">
-    ${badges.map((b) => `<button type="button" class="badge" aria-label="${esc(b.label)}" aria-description="${esc(b.about)}">${icon("badge-" + b.icon)}</button>`).join("")}</span>` : "";
-  return `<span class="chips">${group(positive, "positive", "Strengths")}${group(negative, "negative", "Limitations and evidence gaps")}</span>`;
+    ${badges.map((b) => `<button type="button" class="badge" aria-label="${esc(b.label)}" aria-description="${esc(b.about)}">${kind === "prizes" ? prize(b) : icon("badge-" + b.icon)}</button>`).join("")}</span>` : "";
+  return {
+    prizes: group(medals, "prizes", "Category awards"),
+    chips: `<span class="chips">${group(positive, "positive", "Points earned")}${group(negative, "negative", "Points deducted")}${group(neutral, "neutral", "Run details and evidence")}</span>`,
+  };
 }
 
 const engineName = (e) => `<strong${e.ours ? ' title="Made by Enntity"' : ""}>${esc(e.name).replaceAll("/", "/<wbr>")}</strong>`;
@@ -239,9 +243,10 @@ function drawTable({ rows }) {
   };
   const body = rows.map((row) => {
     const { engine: e, place, overall, medal, note, parts, cells } = row, open = e.id === state.run;
+    const { prizes, chips } = rowBadges(row);
     const about = [note, e.alternatives && !e.archived ? plural(e.alternatives, "other run") : "", e.weights.official || e.weights.published ? "" : e.weights.label, e.clock, overall, e.base && `based on ${e.base}`].filter(Boolean).join(" · ");
     return `<tr class="row ${medal}${open ? " opened" : ""}"><td class="place">${medalOr(medal, place)}</td>
-      <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}">${engineName(e)}<small>${esc(about)}</small></button>${chips(row)}</th>
+      <th scope="row"><span class="engine-title"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}">${engineName(e)}</button>${prizes}</span><small>${esc(about)}</small>${chips}</th>
       ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${c.star ? ` title="${esc(c.star)}"` : ""}${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
   }).join("");
   return `<table class="board"><thead><tr><th scope="col">Place</th>${head("engine", "Engine")}${COLUMNS.map((c) => head(c.key, c.label, c.unit, c.about, c.part)).join("")}</tr></thead><tbody>${body}</tbody></table>
@@ -250,12 +255,15 @@ function drawTable({ rows }) {
 
 const dayName = (date) => new Date(date).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
 
-const drawEntry = (row, title) => `
+function drawEntry(row, title) {
+  const { prizes, chips } = rowBadges(row);
+  return `
     <li class="entry ${row.medal}"><span class="place">${medalOr(row.medal, row.place)}</span>
-      <a class="entry-link" href="${esc(writeBoard(row.state))}">${engineName(row.engine)}</a>
+      <span class="engine-title"><a class="entry-link" href="${esc(writeBoard(row.state))}">${engineName(row.engine)}</a>${prizes}</span>
       ${title}
-      ${chips(row)}
+      ${chips}
       <span class="index"><b>${COLUMNS[0].show(row.engine)}</b>${partsBar(row.parts)}</span></li>`;
+}
 
 function drawFeed(entries) {
   const some = entries.slice(0, shown), days = [...new Set(some.map((e) => e.engine.date))];
