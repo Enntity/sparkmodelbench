@@ -134,6 +134,9 @@ def collect(client, model, requests, *, answers=False):
                         item["tokens"] = (choice.get("logprobs") or {}).get("content")
                 except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
                     item["error"] = type(exc).__name__
+                    status = getattr(exc, "status", getattr(exc, "code", None))
+                    if answers and type(status) is int and 400 <= status < 600:
+                        item["error"] = f"HTTP {status}"
                 item["end_s"] = time.monotonic() - epoch
                 return item
 
@@ -451,49 +454,11 @@ def timeline(folder, result):
     return timeline
 
 
-if __name__ == "__main__":
-    import argparse
-    import os
-    sys.path.insert(0, str(ROOT / "upstream/rigmark"))
-    import bench
-
-    parser = argparse.ArgumentParser(description="Collect a separate trusted reference or print a review digest")
-    parser.add_argument("folder", type=Path)
-    parser.add_argument("--base-url")
-    parser.add_argument("--model")
-    parser.add_argument("--revision", help="immutable reference engine and checkpoint revisions")
-    parser.add_argument("--review", action="store_true")
-    args = parser.parse_args()
-    if args.review:
-        raw = (args.folder / "result.json").read_bytes()
-        entry = json.loads((args.folder / "entry.json").read_text())
-        summary = assess(args.folder, raw, entry, json.loads(raw), {})
-        if not summary or "review_key" not in summary:
-            parser.error("need a candidate and matched reference before review")
-        print(json.dumps(summary, indent=2))
-        print(json.dumps({entry["id"]: summary["review_key"]}))
-    else:
-        if not all((args.base_url, args.model, args.revision)):
-            parser.error("supply reference --base-url, --model and --revision")
-        raw = (args.folder / "result.json").read_bytes()
-        entry = json.loads((args.folder / "entry.json").read_text())
-        receipt = selected(args.folder, raw, entry, json.loads(raw))
-        data = receipt["generation"]
-        if data.get("probe") != PROBE:
-            parser.error("collect a visible-v2 generation supplement before recording a reference")
-        client = bench.Client(bench.validate_base_url(args.base_url), os.getenv("OPENAI_API_KEY", ""), 300)
-        baseline = capture(client, args.model, data["nonce"])
-        report(baseline, compare(data, baseline))
-        with (args.folder / "generation_reference.json").open("x") as output:
-            json.dump(dict(candidate=digest(receipt), revision=args.revision, generation=baseline),
-                      output, allow_nan=False)
-
-
 def answer_candidate(client, raw, revision, family):
     """The pin binds every batch to the same reference across tiers and aliases."""
     responses.reference(family)
     model = json.loads(raw)["model"]
-    requests = [q for q, _ in responses.cases(family)]
+    requests = list(responses.requests_for_candidate(family))
     return dict(probe=responses.PROBE, family=family, model=model, build_revision=revision,
                 result_sha256=responses.sha(raw), reference=responses.BANKS[family][1],
                 rows=collect(client, model, requests, answers=True))
@@ -519,7 +484,7 @@ def answers_evidence(source, raw, entry, result):
     for row in rows:
         if row["mode"] != "plain":
             raise ValueError("answer comparisons require ordinary calls")
-        for item, (req, _) in zip(row["responses"], responses.cases(family), strict=True):
+        for item, req in zip(row["responses"], responses.requests_for_candidate(family), strict=True):
             if (item["request"] != digest(dict(req, model=model))
                     or not 0 <= item["start_s"] < item["end_s"] < math.inf
                     or (not item.get("error") and not isinstance(item["reasoning"], bool))):
@@ -569,5 +534,52 @@ def save_answers(folder, receipt, filename=responses.FILE):
         concurrent = overlap(a, width) and overlap(b, width)
         ready &= count == 8 and concurrent
         print(f"{width} client(s) · {count}/8 visible pairs" + ("" if concurrent else " · missing overlap"))
+    errors = {item["error"] for row in receipt["rows"] for item in row["responses"] if item.get("error")}
+    if errors:
+        print(f"Request failures: {', '.join(sorted(errors))}. Check the model alias and reasoning settings.")
     print(f"Saved {dest}. Scoring requires maintainer review.")
     return ready
+
+
+if __name__ == "__main__":
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser(description="Collect a separate trusted reference or print a review digest")
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--base-url")
+    parser.add_argument("--model")
+    parser.add_argument("--revision", help="immutable reference engine and checkpoint revisions")
+    parser.add_argument("--review", action="store_true")
+    args = parser.parse_args()
+    if args.review:
+        raw = (args.folder / "result.json").read_bytes()
+        entry = json.loads((args.folder / "entry.json").read_text())
+        supplement = args.folder / responses.FILE
+        primary = args.folder / "generation.json"
+        if supplement.exists() or (primary.exists() and json.loads(primary.read_text()).get("probe") == responses.PROBE):
+            source = supplement if supplement.exists() else primary
+            summary = answers_evidence(source, raw, entry, json.loads(raw))
+        else:
+            summary = assess(args.folder, raw, entry, json.loads(raw), {})
+        if not summary or "review_key" not in summary:
+            parser.error("need a candidate and matched reference before review")
+        print(json.dumps(summary, indent=2))
+        print(json.dumps({entry["id"]: summary["review_key"]}))
+    else:
+        if not all((args.base_url, args.model, args.revision)):
+            parser.error("supply reference --base-url, --model and --revision")
+        raw = (args.folder / "result.json").read_bytes()
+        entry = json.loads((args.folder / "entry.json").read_text())
+        receipt = selected(args.folder, raw, entry, json.loads(raw))
+        data = receipt["generation"]
+        if data.get("probe") != PROBE:
+            parser.error("collect a visible-v2 generation supplement before recording a reference")
+        sys.path.insert(0, str(ROOT / "upstream/rigmark"))
+        import bench
+        client = bench.Client(bench.validate_base_url(args.base_url), os.getenv("OPENAI_API_KEY", ""), 300)
+        baseline = capture(client, args.model, data["nonce"])
+        report(baseline, compare(data, baseline))
+        with (args.folder / "generation_reference.json").open("x") as output:
+            json.dump(dict(candidate=digest(receipt), revision=args.revision, generation=baseline),
+                      output, allow_nan=False)

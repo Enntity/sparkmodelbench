@@ -12,6 +12,12 @@ from urllib.parse import urlsplit
 from leaderboard import protocol6, responses
 
 
+class RequestError(ValueError):
+    def __init__(self, path, status):
+        super().__init__(f"{path} returned HTTP {status}")
+        self.status = status
+
+
 class Client:
     def __init__(self, url):
         self.url = urlsplit(url)
@@ -30,7 +36,7 @@ class Client:
             conn.request("POST" if body else "GET", path, body, headers)
             response = conn.getresponse()
             if response.status != 200:
-                raise ValueError(f"{path} returned HTTP {response.status}")
+                raise RequestError(path, response.status)
             return json.load(response)
         finally:
             conn.close()

@@ -19,11 +19,44 @@ Use a fresh trial. Pass the same fresh `--trial` to matched contenders. Keep the
 
 Protocol 6 records execution and scoped observations in result.json, plus generation.json with the exact result digest, tested revision, prompt identifiers, response text, finish reasons, usage, request timestamps, token traces when available and errors. Local nvidia-smi sampling every two seconds is best effort. A loopback URL can be forwarded and multiple nodes may serve a request. The runner's device list, driver and clock readings cannot establish cluster identity. Remote endpoints and missing telemetry cost zero. Preserve all C4 event files. The builder checks Protocol 6 timings against those events and exposes first-event and first-visible timestamps from round start alongside inter-event gaps. An ordinary first token can include reasoning.
 
+## Shared answer references
+
+For [models with published answers](../leaderboard/references), the runner automatically uses `answers-v3` and saves `generation.json`. For an existing result, serve its original build, checkpoint, template, alias, hardware and settings, then run this once from a clean checkout.
+
+```sh
+python3 verify_answers.py "$SLUG" --base-url http://127.0.0.1:8000
+```
+
+Use the run directory name as `SLUG`. On a historical entry without a pinned revision, also supply `--build-revision` with the original full commit or image digest. The command checks the advertised alias and reads the original result and entry. It sends 32 ordinary chat requests, with two passes each at one and four clients. It needs only Python 3.11+ and the original running endpoint. No reference server, logprobs, speed run or submodule setup is required.
+
+Look for **8/8 visible pairs** at both loads and no overlap warning. Keep the server up until both finish. A length stop, empty final channel, inline thinking or failed request cannot stand in for an answer. A separate reasoning channel is allowed and its contents are discarded. Preserve and disclose incomplete attempts. Never edit or replace an existing receipt. Submit the added `answers.json` with reproduction details, including the build, checkpoint and exact invocation. The original run and its checksums stay unchanged. The board maintainer reviews and rebuilds. A supplement does not change the measurement date or protocol.
+
+### What this measures
+
+Every engine for a given target faces the same eight tasks. Four short prompts cover Python evaluation, journal recovery, JSON escaping and ring buffer state. Four longer prompts use 768 records each. The final responses have independently checkable answers. This measures exact final-output fidelity on those tasks. It does not establish equivalence on arbitrary prose, hidden reasoning, longer completions or untested inputs. Public prompts can be memorized. Reviewers must check the launch and investigate special casing or repeated canned outputs before issuing credit.
+
+Use the same reasoning level throughout a family. Qwen4 and NemoChonk use `reasoning_effort="low"`. Inkling uses the template's zero level. The original reference uses numeric `chat_template_kwargs.reasoning_effort=0.0` and the candidate request uses `"none"` because some APIs only accept strings. The pinned Inkling template explicitly renders both as `Thinking effort level: 0`. All allow 3,072 generated tokens, including any private reasoning.
+
+The reference generates one answer at a time. There is no reference speed run. Each published file pins the original checkpoint, tokenizer and template files, runtime image, launch options, hardware, request bodies, visible answers and token bytes. Reproduce the server with the listed image and command, using the pinned checkpoint directory at the listed path. Run one pass with `--trace`, then restart the server twice with identical settings and run a plain pass on each.
+
+```sh
+python3 reference_answers.py "$FAMILY" --base-url "$URL" --trace --out trace.jsonl
+# Restart the reference server before each of the next two commands.
+python3 reference_answers.py "$FAMILY" --base-url "$URL" --out pass2.jsonl
+python3 reference_answers.py "$FAMILY" --base-url "$URL" --out pass3.jsonl
+```
+
+Every start must produce 8/8 exact, normally stopped answers against the independent key. The traced start must also reconstruct the entire visible text from contiguous generated token bytes. Keep failed attempts separate. Publish a new immutable file and digest for each approved revision. Never select an answer from a contender or mix starts across configurations.
+
+For each candidate prompt, count complete initial reference tokens shared by **both** ordinary replies. Include one final stop match only when both replies equal the entire answer. Divide by the reference token count plus one. Average all eight fractions, awarding up to six points per load independently. Four-client credit requires overlapping client requests in every group on both passes. This proves outstanding requests, not internal GPU scheduling. A missing pair or overlap leaves the load unscored. Neither an unreviewed receipt nor a missing comparison earns points. There is no verification-first sort.
+
+Reviewers check raw requests and outputs, hardware and build identity, the public launch, all earlier attempts and the reference digest. Run `python3 leaderboard/protocol6.py leaderboard/runs/"$SLUG" --review` on the trusted checkout with the submitted data. Only maintainers may add the resulting `review_key` to `leaderboard/answer_reviews.json` after review. Check the generated board and both per-load scores. Older reviewed evidence stays in effect while a supplement is pending. The prior per-run comparison workflow below remains available for families without a shared reference.
+
 ## Check the generation capture
 
 The runner automatically collects decode fidelity evidence. Keep the server running until you see the serial and four-client checks. Each should report **8/8 usable pairs**. The four-client requests must also overlap. A warning means that load cannot score. The runner saves the evidence even when the check fails. This does not invalidate the ranked lanes.
 
-The current probe, `visible-v2`, sends `chat_template_kwargs.enable_thinking=false` on every ordinary and traced request, on both sides of the comparison. It omits `reasoning_effort` so a conflicting effort cannot turn thinking back on. These controls apply only to generation fidelity. The ranked workloads, output budgets and capability probes keep their own settings.
+For families without a shared reference, the probe `visible-v2`, sends `chat_template_kwargs.enable_thinking=false` on every ordinary and traced request, on both sides of the comparison. It omits `reasoning_effort` so a conflicting effort cannot turn thinking back on. These controls apply only to generation fidelity. The ranked workloads, output budgets and capability probes keep their own settings.
 
 Some checkpoints require reasoning. For example, the Muse-Glimmer 1.5 template accepts low, medium, high or xhigh effort. The non-thinking request can still return reasoning only. Both loads then earn zero, with no need to resubmit the same evidence. A usable pair means the server returned visible text. It says nothing about semantic correctness or how closely the output matches the reference.
 
@@ -32,6 +65,8 @@ If a load fails, inspect `generation.json` for request errors, empty text, separ
 **Already submitted with the original probe?** We are collecting corrected captures for the affected runs. Earlier Protocol 6 captures remain valid evidence of the original attempt, including those already in review. Keep your original files. You do not need to repeat the benchmark. If the exact setup cannot be reproduced by a maintainer, we may ask for just the generation supplement below. Contributors never need to supply an independent reference.
 
 ## Add decode fidelity to an existing run
+
+For models with a [shared reference](#shared-answer-references), use the single command above. The following steps cover the earlier probes.
 
 Use the same public build, checkpoint, tokenizer, template, hardware, serving flags, model alias and appliance metadata as the published run. If the entry has no pinned revision, include evidence that a maintainer can use to identify the original build. If you cannot reproduce it, submit a fresh benchmark. If the run has a current `visible-v2` receipt, request review of that receipt first.
 
@@ -52,6 +87,8 @@ Preserve the original generation file, result, entry, date, protocol and checksu
 A maintainer verifies the match and collects the independent reference described below. Each unreviewed or unmeasured load earns zero. Reviewed agreement can add up to six points per load to the 2.4 score. Verification gives no ranking priority and cannot supply missing prompt evidence. SparkIndex 2.3 standings stay unchanged.
 
 ## Compare ordinary generation
+
+These instructions apply to the earlier per-run probes. See [shared answer references](#shared-answer-references) for `answers-v3`.
 
 The trial determines eight prompts in four domains at two lengths (plain or 768 synthetic context records, with 64 or 256 output tokens). Each load runs the same prompts twice through ordinary greedy chat, then once with top-five token log probabilities requested. Loads are serial and four simultaneous clients, 48 requests per endpoint. The harness captures request overlap. Server scheduling remains the engine's choice. The reference is separate so contributors need no second cluster.
 

@@ -15,7 +15,8 @@ class Endpoint:
         if path == "/v1/models":
             return {"data": [{"id": "demo"}]}
         time.sleep(0.01)
-        answer = next(a for q, a in r.cases(r.INK) if dict(q, model="demo") == payload)
+        answer = next(a for q, (_, a) in zip(r.requests_for_candidate(r.INK), r.cases(r.INK))
+                      if dict(q, model="demo") == payload)
         return {"choices": [{"message": {"content": answer, "reasoning": "never retain this"},
                              "finish_reason": "stop"}]}
 
@@ -109,3 +110,16 @@ class PublishedReferences(unittest.TestCase):
         for family in r.BANKS:
             with self.subTest(family=family):
                 r.reference(family)
+
+
+class TraceTest(unittest.TestCase):
+    def test_only_visible_complete_tokens(self):
+        from reference_answers import visible_tokens
+        def choice(*pieces):
+            return dict(message=dict(content="yes"),
+                        logprobs=dict(content=[dict(bytes=list(piece), logprob=-0.5) for piece in pieces]))
+        traced = visible_tokens(choice(b"private", b"y", b"es", b"<|content_model_end_sampling|>"))
+        self.assertEqual([bytes(t["bytes"]) for t in traced], [b"y", b"es"])
+        for invalid in [(b"yes", b"junk"), (b"prefixyes",), (b"es",), ()]:
+            with self.assertRaises(ValueError):
+                visible_tokens(choice(*invalid))

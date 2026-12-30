@@ -17,7 +17,7 @@ def cases(family):
     if family not in (INK, QWEN, NEMO):
         raise ValueError("unsupported response model")
     mode = {INK: {"chat_template_kwargs": {"reasoning_effort": 0.0}},
-            QWEN: {"chat_template_kwargs": {"enable_thinking": False}},
+            QWEN: {"reasoning_effort": "low"},
             NEMO: {"reasoning_effort": "low"}}[family]
     for size in (0, 768):
         for task in range(4):
@@ -57,14 +57,18 @@ def cases(family):
                      "List indices written in order, separated by commas.", "6,7,0,1,2"),
                 ][task]
                 prompt = question + " Output only the answer. No Markdown, extra spaces or explanation."
+            if family == QWEN and size and task == 2:
+                prompt = prompt.replace("from top to bottom", "from top (newest) to bottom (oldest)")
             yield dict(messages=[dict(role="user", content=prompt)], temperature=0, top_p=1,
-                       max_tokens=128 if family == QWEN else 3072, stream=False, **mode), answer
+                       max_tokens=3072, stream=False, **mode), answer
 
 
 BASE = Path(__file__).parent
 FILE = "answers.json"
 REVIEWS = json.loads((BASE / "answer_reviews.json").read_text())
-BANKS = {}
+BANKS = {
+    INK: ('Inkling-2-Mini-answers-v3.json', '283f4782e776a41c0d7c6500abe080466939d7a268ff686dc72d6ecae20b61b9'),
+}
 
 
 def sha(raw):
@@ -114,3 +118,12 @@ def visible(item):
     text = item.get("text")
     return (not item.get("error") and item.get("finish") == "stop" and isinstance(text, str)
             and bool(text.strip()) and not re.search(r"<(?:/?think>|\|content_thinking\|>)", text))
+
+
+def requests_for_candidate(family):
+    for request, _ in cases(family):
+        if family == INK:
+            # The pinned template maps the named level to 0.0 and renders both
+            # as "Thinking effort level: 0". String-only APIs reject a float.
+            request["chat_template_kwargs"] = {"reasoning_effort": "none"}
+        yield request
