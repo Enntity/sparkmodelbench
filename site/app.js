@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=17";
-import { COLUMNS, PREVIEW_PARTS, boardView, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=17";
+import { COLUMNS, PREVIEW_PARTS, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=18";
 import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=11";
 
@@ -220,10 +220,11 @@ const chip = (kind, picture, label, about = "", part = "") => `<b class="chip ${
 const partsBar = (parts) => `<i class="parts" title="${parts.map((p) => `${p.label} ${p.points} of ${p.max}`).join("\n")}">${parts.map((p) => `<i style="width: ${p.share * p.max}%; --part: var(--${p.key})"></i>`).join("")}</i>`;
 
 const medalOr = (medal, place) => (medal ? `<span class="medal" title="${medal[0].toUpperCase() + medal.slice(1)} medal">${icon("medal")}${place}</span>` : place);
+const decodeChip = (badge) => badge && `<b class="chip" title="${esc(badge.about)}">${esc(badge.label)}</b>`;
 const chips = ({ engine: e, awards, warnings }) => `<span class="chips">${[
   ...awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)),
   e.ours && '<b class="chip">Made by Enntity</b>', e.weights.official && !state.official && chip("", "check", e.weights.label, e.weights.says), e.weights.published && `<b class="chip" title="${esc(e.weights.says)}">${esc(e.weights.label)}</b>`, e.support.complete && chip("", "check", e.support.summary),
-  e.preview && `<b class="chip" title="Reviewed comparisons with a stable reference, single and concurrent">${e.preview.measured_decode ? `Decode tested ${e.preview.measured_decode}/2` : "Decode unverified"}</b>`,
+  decodeChip(decodeBadge(e.preview)),
   ...[e.unavailable, ...(e.support.limited ? e.support.summary.split(" · ") : []), ...warnings].filter(Boolean).map((w) => chip("warn", "alert", w)),
 ].filter(Boolean).join("")}</span>`;
 const units = (tier) => `<span class="units">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}</span>`;
@@ -267,7 +268,7 @@ const drawClosest = (rows, tier) => `<p class="alert">${icon("alert")}No engine 
     <h2>Closest: other quants, run as published</h2><ul class="feed">${rows.map((row) => drawEntry(row,
     `<span class="where"><small>${row.place === "–" ? "Not ranked. This engine places with a higher-scoring run" : `#${row.place} of ${row.of} among all engines`}</small></span>`)).join("")}</ul>` : ""}`;
 
-function adjustment(e) {
+function adjustment(e, newer) {
   const s = e.preview;
   if (!s) return "";
   const g = s.generation, t = s.telemetry;
@@ -295,6 +296,8 @@ function adjustment(e) {
   ];
   return `<p class="adjustment"><strong>2.3 ${e.raw.toFixed(1)} · 2.4 preview ${e.index.toFixed(1)}</strong>
     <br>Decode fidelity ${s.pillars.generation.toFixed(1)}/12 · ${s.measured_decode}/2 loads scored
+    <br>${esc(decodeBadge(s).about)}
+    ${newer ? `<br><a href="${esc(writeBoard({ ...state, older: true, q: "", run: newer.id }))}">View Protocol ${esc(newer.protocol)} run from ${esc(newer.date)}</a> · ${esc(newer.badge.label)}` : ""}
     ${lines.join("")}</p>
     <details class="evidence"><summary>Protocol ${esc(s.protocol)} · score evidence</summary>
     ${evidence.filter(Boolean).map((line) => `<p>${esc(line)}</p>`).join("")}</details>`;
@@ -306,7 +309,7 @@ function drawDetails(e, cells) {
     <dl class="figures">${COLUMNS.map((c, i) => `<div><dt>${c.label} <small>${c.unit}</small></dt><dd${cells[i].best ? ' class="best"' : ""}>${cells[i].text}</dd></div>`).join("")}</dl>
     <dl class="points">${d.points.map((p) => `<div style="--share: ${p.share * 100}%; --part: var(--${p.key})"><dt>${p.label} <small>of ${p.max}</small></dt><dd>${p.points}</dd></div>`).join("")}</dl>
     <div>
-      ${adjustment(e)}
+      ${adjustment(e, d.newerDecode)}
       ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
       <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a><button type="button" class="link" data-copy="${esc(writeBoard(state))}">Copy link</button>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
