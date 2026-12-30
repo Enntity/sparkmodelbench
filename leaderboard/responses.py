@@ -29,6 +29,8 @@ def cases(family):
             if task == 2:
                 # Keep each key and value explicitly paired through the stack operation.
                 table = "".join(f"[key={i}, value={code(i)}]\n" for i in rows)
+            if family == NEMO and size and task == 3:
+                table = "".join(f'{code(i)} is the value for key {i}.\n' for i in rows)
             a, b, c = map(code, keys)
             question, answer = [
                 ("Return the values for keys 641, 105 and 382 in that order, separated by commas.",
@@ -57,6 +59,8 @@ def cases(family):
                      "List indices written in order, separated by commas.", "6,7,0,1,2"),
                 ][task]
                 prompt = question + " Output only the answer. No Markdown, extra spaces or explanation."
+            if family == NEMO and not size and task == 2:
+                prompt += ' Escape the embedded quote with a backslash. Do not use Unicode escapes.'
             if family == QWEN and size and task == 2:
                 prompt = prompt.replace("from top to bottom", "from top (newest) to bottom (oldest)")
             yield dict(messages=[dict(role="user", content=prompt)], temperature=0, top_p=1,
@@ -69,6 +73,7 @@ REVIEWS = json.loads((BASE / "answer_reviews.json").read_text())
 BANKS = {
     INK: ('Inkling-2-Mini-answers-v3.json', '283f4782e776a41c0d7c6500abe080466939d7a268ff686dc72d6ecae20b61b9'),
     QWEN: ('Qwen4-35B-A3B-answers-v3.json', 'f34b677d8d259b028e598f2527a7e0a06ef83aed055aeb8096d31e85c2dfc01b'),
+    NEMO: ('NemoChonk-Nano-95B-A7B-Preview-answers-v3.json', 'dd4fdfb81b74e21d755f1c7c136ad7f48ffe9082e5f776df8aac9183486181d5'),
 }
 
 
