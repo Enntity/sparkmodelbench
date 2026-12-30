@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=17";
+import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=18";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -9,13 +9,13 @@ export const COLUMNS = [
   { key: "quality", field: "tasks", part: "quality", about: "Agent tasks passed", label: "Tasks", unit: "passed", value: (e) => part(e.tasks, e.tasksOf), show: (e) => `${e.tasks}/${e.tasksOf}` },
   { key: "needles", field: "lookups", part: "fidelity", about: "Facts found in 16K to 128K of context", label: "Lookups", unit: "correct", value: (e) => part(e.lookups, e.lookupsOf), show: (e) => `${e.lookups}/${e.lookupsOf}` },
   { key: "fidelity_nll", field: "nll", part: "fidelity", about: "How much harder it finds a fixed text to predict than the reference does. Full marks at +0.015 or less", label: "NLL", unit: "vs reference", lower: true, value: (e) => e.nll, show: (e) => signed(e.nll) },
-  { key: "c4_wall", field: "four", part: "c4", award: "Fastest 4 at once", about: "Time to finish four 16K prompts that arrive a second apart", label: "4 at once", unit: "seconds", lower: true, mark: true, value: (e) => e.four, show: (e) => seconds(e.four) },
-  { key: "decode_code", field: "code", part: "decode", award: "Fastest code", about: "Writing code for one person", label: "Code", unit: "tok/s", mark: true, bar: true, value: (e) => e.code, show: (e) => one(e.code) },
+  { key: "c4_wall", field: "four", part: "c4", award: "Fastest 4 at once", icon: "four", about: "Time to finish four 16K prompts that arrive a second apart", label: "4 at once", unit: "seconds", lower: true, mark: true, value: (e) => e.four, show: (e) => seconds(e.four) },
+  { key: "decode_code", field: "code", part: "decode", award: "Fastest code", icon: "code", about: "Writing code for one person", label: "Code", unit: "tok/s", mark: true, bar: true, value: (e) => e.code, show: (e) => one(e.code) },
   { key: "decode_prose", field: "prose", part: "decode", about: "Writing prose for one person", label: "Prose", unit: "tok/s", mark: true, bar: true, value: (e) => e.prose, show: (e) => one(e.prose) },
   { key: "decode_structured", field: "structured", part: "decode", about: "Writing structured output for one person", label: "Structured", unit: "tok/s", mark: true, bar: true, value: (e) => e.structured, show: (e) => one(e.structured) },
-  { key: "prefill_32k", field: "read", part: "prefill", award: "Fastest reader", about: "Reading a new 32K-token prompt", label: "Reads 32K", unit: "tok/s", mark: true, bar: true, value: (e) => e.read, show: (e) => whole(e.read) },
+  { key: "prefill_32k", field: "read", part: "prefill", award: "Fastest reader", icon: "read", about: "Reading a new 32K-token prompt", label: "Reads 32K", unit: "tok/s", mark: true, bar: true, value: (e) => e.read, show: (e) => whole(e.read) },
   { key: "replay_32k", part: "prefill", about: "Wait for the first token when the same 32K prompt is sent again", label: "Replay", unit: "seconds", lower: true, mark: true, value: (e) => e.again, show: (e) => seconds(e.again) },
-  { key: "c8_agg", part: "concurrency", award: "Fastest 8 at once", about: "Eight short requests together, combined", label: "8 at once", unit: "total tok/s", mark: true, bar: true, value: (e) => e.eight, show: (e) => one(e.eight) },
+  { key: "c8_agg", part: "concurrency", award: "Fastest 8 at once", icon: "many", about: "Eight short requests together, combined", label: "8 at once", unit: "total tok/s", mark: true, bar: true, value: (e) => e.eight, show: (e) => one(e.eight) },
 ];
 const PARTS = [["quality", "Agent tasks", 25], ["fidelity", "Lookups and predictions", 20], ["c4", "Four long requests", 20], ["prefill", "Reading prompts", 15], ["decode", "Writing", 12], ["concurrency", "Many requests", 8]];
 export const PREVIEW_PARTS = [
@@ -105,9 +105,9 @@ function toSection(group, engines, state) {
   const best = COLUMNS.map((c) => { const all = ranked.filter((e) => !unsound(e, c.field)).map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
   const leads = (e, i) => !e.archived && !unsound(e, COLUMNS[i].field) && has(best[i]) && COLUMNS[i].value(e) === best[i];
   const awards = (e) => (e.archived ? [] : [
-    official.length < ranked.length && e.weights.official && e.exact === Math.max(...official.map((x) => x.exact)) && { label: "Best official", about: "Highest score here on the model maker’s own weights, unmodified" },
-    e.tasksOf > 0 && e.tasks === e.tasksOf && { label: "Every task passed", about: `${e.tasks} of ${e.tasksOf} agent tasks`, part: "quality" },
-    ...COLUMNS.map((c, i) => c.award && leads(e, i) && { label: c.award, about: `${c.about}. ${c.show(e)}, the best full result here`, part: c.part }),
+    official.length < ranked.length && e.weights.official && e.exact === Math.max(...official.map((x) => x.exact)) && { icon: "crown", label: "Best official", about: "Highest score here on the model maker’s own weights, unmodified" },
+    e.tasksOf > 0 && e.tasks === e.tasksOf && { icon: "tasks", label: "Every task passed", about: `${e.tasks} of ${e.tasksOf} agent tasks`, part: "quality" },
+    ...COLUMNS.map((c, i) => c.award && leads(e, i) && { icon: c.icon, label: c.award, about: `${c.about}. ${c.show(e)}, the best full result here`, part: c.part }),
   ].filter(Boolean));
   return {
     model, tier, state: { ...state, model, tier, run: null },
@@ -182,6 +182,30 @@ export function decodeBadge(score) {
       `Stable reference traces — ${counts}. Each load needs all eight. The engine's agreement is unknown.`);
   }
   return badge("Decode · Incomplete comparison", "No load met all reply, reference and client overlap requirements.");
+}
+
+// Group evidence independently of scoring. A missing comparison is a gap, not a failed answer.
+export function badgeGroups({ engine: e, awards, warnings }, official) {
+  const positive = [...awards], negative = [];
+  if (e.weights.official && !official) positive.push({ icon: "shield", label: e.weights.label, about: e.weights.says });
+  if (e.weights.published) positive.push({ icon: "package", label: e.weights.label, about: e.weights.says });
+  if (e.support.complete) {
+    positive.push({ icon: "features", label: e.support.summary, about: "All features required for this model were demonstrated." });
+  } else {
+    negative.push({ icon: "features", label: e.support.limited ? "Feature limits" : "Features unverified",
+      about: e.support.limited ? e.support.summary : "Feature support has not been verified for this run." });
+  }
+  const score = e.preview, decode = decodeBadge(score);
+  if (decode) {
+    const group = score.measured_decode === 2 && score.pillars.generation > 0 ? positive : negative;
+    const gaps = Object.entries(score.generation?.readiness ?? {}).flatMap(([width, load]) =>
+      (load.incomplete ?? []).map((reason) => (width === "1" ? "Serial" : "Four clients") + " · " + reason));
+    const points = score.measured_decode ? `Decode fidelity ${one(score.pillars.generation)}/12. ` : "";
+    group.push({ icon: "decode", label: decode.label, about: points + (score.measured_decode === 1 && gaps.length ? gaps[0] : decode.about) });
+  }
+  if (e.unavailable) negative.push({ icon: "lock", label: e.unavailable, about: "The tested build is unavailable for download." });
+  negative.push(...warnings);
+  return { positive, negative };
 }
 
 const partsOf = (e) => (e.preview ? PREVIEW_PARTS : PARTS).map(([key, label, max]) => {

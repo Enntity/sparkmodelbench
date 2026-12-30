@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=17";
-import { COLUMNS, PREVIEW_PARTS, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=18";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=18";
+import { COLUMNS, PREVIEW_PARTS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=19";
 import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=11";
 
@@ -216,17 +216,18 @@ function stop() {
 /* The leaderboard view */
 
 const icon = (name) => `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
-const chip = (kind, picture, label, about = "", part = "") => `<b class="chip ${kind}" title="${esc(about)}"${part && ` style="--part: var(--${part})"`}>${icon(picture)}${esc(label)}</b>`;
 const partsBar = (parts) => `<i class="parts" title="${parts.map((p) => `${p.label} ${p.points} of ${p.max}`).join("\n")}">${parts.map((p) => `<i style="width: ${p.share * p.max}%; --part: var(--${p.key})"></i>`).join("")}</i>`;
 
 const medalOr = (medal, place) => (medal ? `<span class="medal" title="${medal[0].toUpperCase() + medal.slice(1)} medal">${icon("medal")}${place}</span>` : place);
-const decodeChip = (badge) => badge && `<b class="chip" title="${esc(badge.about)}">${esc(badge.label)}</b>`;
-const chips = ({ engine: e, awards, warnings }) => `<span class="chips">${[
-  ...awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)),
-  e.ours && '<b class="chip">Made by Enntity</b>', e.weights.official && !state.official && chip("", "check", e.weights.label, e.weights.says), e.weights.published && `<b class="chip" title="${esc(e.weights.says)}">${esc(e.weights.label)}</b>`, e.support.complete && chip("", "check", e.support.summary),
-  decodeChip(decodeBadge(e.preview)),
-  ...[e.unavailable, ...(e.support.limited ? e.support.summary.split(" · ") : []), ...warnings].filter(Boolean).map((w) => chip("warn", "alert", w)),
-].filter(Boolean).join("")}</span>`;
+function chips(row) {
+  const { positive, negative } = badgeGroups(row, state.official);
+  const group = (badges, kind, label) => badges.length ? `<span class="badges ${kind}" role="group" aria-label="${label}">
+    ${badges.map((b) => `<button type="button" class="badge" aria-label="${esc(b.label)}" aria-description="${esc(b.about)}">${icon("badge-" + b.icon)}</button>`).join("")}</span>` : "";
+  return `<span class="chips">${group(positive, "positive", "Strengths")}${group(negative, "negative", "Limitations and evidence gaps")}</span>`;
+}
+
+const engineName = (e) => `<strong${e.ours ? ' title="Made by Enntity"' : ""}>${esc(e.name).replaceAll("/", "/<wbr>")}</strong>`;
+
 const units = (tier) => `<span class="units">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}</span>`;
 const plural = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
@@ -238,9 +239,9 @@ function drawTable({ rows }) {
   };
   const body = rows.map((row) => {
     const { engine: e, place, overall, medal, note, parts, cells } = row, open = e.id === state.run;
-    const about = [note, e.alternatives && !e.archived ? plural(e.alternatives, "other run") : "", e.weights.official || e.weights.published ? "" : e.weights.label, e.clock, overall, e.base && `based on ${e.base}`, e.support.complete || e.support.limited ? "" : e.support.summary].filter(Boolean).join(" · ");
+    const about = [note, e.alternatives && !e.archived ? plural(e.alternatives, "other run") : "", e.weights.official || e.weights.published ? "" : e.weights.label, e.clock, overall, e.base && `based on ${e.base}`].filter(Boolean).join(" · ");
     return `<tr class="row ${medal}${open ? " opened" : ""}"><td class="place">${medalOr(medal, place)}</td>
-      <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name).replaceAll("/", "/<wbr>")}</strong><small>${esc(about)}</small>${chips(row)}</button></th>
+      <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}">${engineName(e)}<small>${esc(about)}</small></button>${chips(row)}</th>
       ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${c.star ? ` title="${esc(c.star)}"` : ""}${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
   }).join("");
   return `<table class="board"><thead><tr><th scope="col">Place</th>${head("engine", "Engine")}${COLUMNS.map((c) => head(c.key, c.label, c.unit, c.about, c.part)).join("")}</tr></thead><tbody>${body}</tbody></table>
@@ -250,11 +251,11 @@ function drawTable({ rows }) {
 const dayName = (date) => new Date(date).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
 
 const drawEntry = (row, title) => `
-    <li><a class="entry ${row.medal}" href="${esc(writeBoard(row.state))}"><span class="place">${medalOr(row.medal, row.place)}</span>
-      <strong>${esc(row.engine.name)}</strong>
+    <li class="entry ${row.medal}"><span class="place">${medalOr(row.medal, row.place)}</span>
+      <a class="entry-link" href="${esc(writeBoard(row.state))}">${engineName(row.engine)}</a>
       ${title}
       ${chips(row)}
-      <span class="index"><b>${COLUMNS[0].show(row.engine)}</b>${partsBar(row.parts)}</span></a></li>`;
+      <span class="index"><b>${COLUMNS[0].show(row.engine)}</b>${partsBar(row.parts)}</span></li>`;
 
 function drawFeed(entries) {
   const some = entries.slice(0, shown), days = [...new Set(some.map((e) => e.engine.date))];
@@ -322,7 +323,7 @@ function drawDetails(e, cells) {
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
       <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a><button type="button" class="link" data-copy="${esc(writeBoard(state))}">Copy link</button>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
       ${reports.filter(r => r.run === e.id).map(report).join("")}
-      <details><summary>Feature support</summary>
+      <details><summary>Feature support · ${esc(e.support.summary)}</summary>
         ${e.support.details.map((line) => `<p>${esc(line)}</p>`).join("")}
         <p>Only features required by this model are listed. Unverified means we lack evidence.</p>
       </details>
@@ -332,6 +333,7 @@ function drawDetails(e, cells) {
 }
 
 function drawBoard() {
+  hideBadge();
   const { tiers, models, older, counts, closest, sections: [section] } = boardView(board, state), { model, tier, official, q } = state;
   const tab = (t, count = "") => `<a data-key="${esc(t.label)}" href="${esc(writeBoard(t.state))}"${t.current ? ' aria-current="true"' : ""}>${esc(t.label)}${count}</a>`;
   const toggle = (label, count, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label} <small>${count}</small></button>`;
@@ -450,6 +452,7 @@ function showOpened() {
 }
 
 function follow() {
+  hideBadge();
   closeMenu();
   const preview = Boolean(previewBoard) && new URLSearchParams(location.search).get("score") === "2.4";
   board = preview ? previewBoard : stableBoard;
@@ -473,8 +476,48 @@ function follow() {
   if (onBoard) { stop(); drawBoard(); } else drawPick();
 }
 
+// Share one viewport-level tooltip across the table, feed and alternative builds.
+let activeBadge;
+function hideBadge() {
+  $("badgeTip").hidden = true;
+  activeBadge = null;
+}
+
+function showBadge(button) {
+  const tip = $("badgeTip"), rect = button.getBoundingClientRect();
+  activeBadge = button;
+  tip.querySelector("strong").textContent = button.getAttribute("aria-label");
+  tip.querySelector("span").textContent = button.getAttribute("aria-description");
+  tip.hidden = false;
+  const left = rect.left + (rect.width - tip.offsetWidth) / 2;
+  tip.style.left = Math.max(8, Math.min(left, document.documentElement.clientWidth - tip.offsetWidth - 8)) + "px";
+  tip.style.top = (rect.bottom + tip.offsetHeight + 14 <= innerHeight ? rect.bottom + 6 : rect.top - tip.offsetHeight - 6) + "px";
+}
+
 function listen() {
+  const tables = $("tables");
+  tables.addEventListener("pointerover", (e) => {
+    const badge = e.target.closest(".badge");
+    if (badge && e.pointerType === "mouse") showBadge(badge);
+  });
+  tables.addEventListener("pointerout", (e) => {
+    if (e.pointerType === "mouse" && e.target.closest(".badge") === activeBadge) hideBadge();
+  });
+  tables.addEventListener("focusin", (e) => {
+    if (e.target.matches(".badge:focus-visible")) showBadge(e.target);
+  });
+  tables.addEventListener("focusout", (e) => { if (e.target === activeBadge) hideBadge(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideBadge(); });
+  addEventListener("scroll", hideBadge, { passive: true });
+  addEventListener("resize", hideBadge);
   document.addEventListener("click", (e) => {
+    const badge = e.target.closest(".badge");
+    if (badge) {
+      if (activeBadge === badge && e.pointerType === "touch") hideBadge();
+      else showBadge(badge);
+      return;
+    }
+    hideBadge();
     const pick = e.target.closest("[data-menu]");
     if (pick && pick !== opened()) openMenu(pick);
     else if (pick || !e.target.closest("#menu")) closeMenu();
@@ -493,10 +536,10 @@ function listen() {
   for (const id of ["modelSelect", "sortSelect"]) $(id).addEventListener("change", (e) => go(e.target.value));
   $("tables").addEventListener("click", (e) => {
     if (!e.target.closest("[data-more]")) return;
-    const next = document.querySelectorAll(".entry").length;
+    const next = document.querySelectorAll(".entry-link").length;
     shown += 2 * FEED;
     drawBoard();
-    document.querySelectorAll(".entry")[next].focus({ preventScroll: true, focusVisible: !e.detail });
+    document.querySelectorAll(".entry-link")[next].focus({ preventScroll: true, focusVisible: !e.detail });
   });
   $("main").addEventListener("keydown", menuKeys);
   $("main").addEventListener("focusout", (e) => { if (e.relatedTarget && !e.relatedTarget.closest("[data-menu], #menu")) closeMenu(); });
