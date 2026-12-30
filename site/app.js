@@ -281,7 +281,9 @@ function adjustment(e) {
   const evidence = [
     `Prompt NLL measured · ${s.measured_prompt.join(" and ") || "neither test"}`,
     `Decode · ${g?.status || "no generation receipt"} · ${s.measured_decode}/2 loads scored`,
-    g && `Generation request errors · ${g.errors}`,
+    ...Object.entries(g?.readiness || {}).map(([k, v]) =>
+      `${k === "1" ? "Serial" : "Four clients"} · ${v.paired}/${v.expected} usable answer pairs${v.reasoning ? ` · ${v.reasoning} replies included reasoning` : ""}${v.overlap ? "" : " · missing overlap"}`),
+    g && `Generation probe · ${g.probe} · ${g.errors} request errors`,
     g?.reference && `Reference · ${g.reference}`,
     ...Object.entries(g?.profiles || {}).map(([k, v]) =>
       `${k} at once · ${v.stable}/${v.expected} stable · ${v.compared} paired${v.overlap ? "" : " · missing overlap"} · prefix agreement ${pct(v.agreement)} · identical repeats ${pct(v.repeat)} · trace matches ordinary output ${pct(v.trace_parity)} · shared-token TV ${v.shared_tv ?? "–"} · ΔNLL ${v.delta_nll ?? "–"} (${v.paired_tokens} tokens)`),

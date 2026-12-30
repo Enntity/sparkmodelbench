@@ -701,6 +701,9 @@ def load_and_validate_run(run_dir: Path, require_attempts=False):
         return None, [f"{run_dir.name}: {exc}"]
     try:
         evidence = protocol6.evidence(run_dir, result_bytes, entry, result)
+        if require_attempts and result["protocol"]["version"] == 6:
+            if evidence["generation"]["probe"] != protocol6.PROBE or (run_dir / protocol6.SUPPLEMENT).exists():
+                raise ValueError("new Protocol 6 runs require visible-v2 in generation.json")
     except (TypeError, ValueError, KeyError, AttributeError, OSError, OverflowError) as exc:
         return None, [f"{run_dir.name}: generation evidence: {exc}"]
     compiled = {
@@ -804,6 +807,13 @@ def build(check_only=False, require_families=False, evidence_since=None):
              "leaderboard/pre5_results.json", "leaderboard/protocol5_results.json"], cwd=ROOT, text=True)
         if frozen:
             print(f"VALIDATION ERROR: frozen protocol receipts changed: {frozen.strip()}", file=sys.stderr)
+            return 1
+        # A corrected capture sits beside the original, even for an older protocol.
+        originals = subprocess.check_output(
+            ["git", "diff", "--name-only", "--diff-filter=MDT", "--no-renames", evidence_since, "--",
+             "leaderboard/runs/*/generation.json"], cwd=ROOT, text=True)
+        if originals:
+            print(f"VALIDATION ERROR: preserve the original generation receipt: {originals.strip()}", file=sys.stderr)
             return 1
         paths = subprocess.check_output(
             ["git", "diff", "--name-only", "-z", evidence_since, "--", "leaderboard/runs/*/result.json"],
