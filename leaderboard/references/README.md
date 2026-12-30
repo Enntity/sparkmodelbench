@@ -29,3 +29,7 @@ We ran `bash start.sh --model qwen4 --mode strict up` and `bash start.sh --model
 
 * [Strict, official FP8](../runs/qwen4-35b-a3b-sparkqwen-strict-093-p6/answers.json) matched all 16 serial replies. Both four-client passes hit the token limit on the first long lookup without a final answer. That load earns zero.
 * [Spark, NVFP4](../runs/qwen4-35b-a3b-sparkqwen-spark-093-p6/answers.json) matched all 32 replies.
+
+### Qwen4 podium reproductions
+
+* [Vade 0.2.10](../runs/qwen4-35b-a3b-vade-v0210/answers.json) matched all 32 replies on one GB10. We used [the vendor archive](https://dl.vade.lol/vade/main/vade-0.2.10-13df354-linux-aarch64-gb10.tar.gz) with SHA-256 `debbe16f213e37499ac8833c8c9bdf0e397746da6ec21bfc2329020b7fe380e5` and verified each file in the release manifest. The manifest expands the original build to `13df3540dcc5d37f69b222a02aabeac4e317efd0`. We ran `vade up qwen4 --draft dflash2 --draft-dir /draft --bind 127.0.0.1:8897` with [official FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8/tree/7e689cc8aa1658cac9c3186dacd502852f312385) and [DFlash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/tree/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7). The first offline base lacked curl and could not start the service. The capture used the reference container as an offline base with the original Vade executables. The historical submission specifies the drafter by name only. The linked revision is the one we verified for this reproduction.

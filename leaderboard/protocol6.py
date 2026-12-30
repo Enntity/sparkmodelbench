@@ -505,6 +505,7 @@ def answers_evidence(source, raw, entry, result):
             exact = first == second == ref["text"].encode()
             scores.append((matched + exact) / (len(tokens) + 1))
         checks[str(width)] = dict(paired=len(scores), expected=len(a), overlap=concurrent,
+                                  incomplete=responses.incomplete(a, b),
                                   reasoning=sum(bool(i.get("reasoning")) for i in a+b))
         usable = concurrent and len(scores) == len(a)
         profiles[str(width)] = dict(stable=len(a), expected=len(a), compared=len(scores), overlap=concurrent,
@@ -518,7 +519,8 @@ def answers_evidence(source, raw, entry, result):
     return dict(probe=responses.PROBE, profiles=profiles, readiness=checks, review_key=key,
                 status=("reviewed" if approved else "awaiting review") if ready else "no usable load",
                 reference=f'{bank["checkpoint"]}@{bank["revision"]} · {bank["runtime"]}',
-                reference_file=name, reference_sha256=pin, execution=result.get("execution"),
+                reference_file=name, reference_sha256=pin, candidate_file=source.name,
+                execution=result.get("execution"),
                 errors=sum(bool(i.get("error")) for r in rows for i in r["responses"]))
 
 
@@ -534,6 +536,8 @@ def save_answers(folder, receipt, filename=responses.FILE):
         concurrent = overlap(a, width) and overlap(b, width)
         ready &= count == 8 and concurrent
         print(f"{width} client(s) · {count}/8 visible pairs" + ("" if concurrent else " · missing overlap"))
+        for issue in responses.incomplete(a, b):
+            print(f"  Incomplete pair · {issue}")
     errors = {item["error"] for row in receipt["rows"] for item in row["responses"] if item.get("error")}
     if errors:
         print(f"Request failures: {', '.join(sorted(errors))}. Check the model alias and reasoning settings.")

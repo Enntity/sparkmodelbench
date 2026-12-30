@@ -284,6 +284,8 @@ function adjustment(e, newer) {
     `Decode · ${g?.status || "no generation receipt"} · ${s.measured_decode}/2 loads scored`,
     ...Object.entries(g?.readiness || {}).map(([k, v]) =>
       `${k === "1" ? "Serial" : "Four clients"} · ${v.paired}/${v.expected} usable answer pairs${v.reasoning ? ` · ${v.reasoning} replies included reasoning` : ""}${v.overlap ? "" : " · missing overlap"}`),
+    ...Object.entries(g?.readiness || {}).flatMap(([k, v]) =>
+      (v.incomplete || []).map(issue => `${k === "1" ? "Serial" : "Four clients"} · Incomplete pair · ${issue}`)),
     g && `Generation probe · ${g.probe} · ${g.errors} request errors`,
     g?.pending_answers && "New shared answers awaiting review. Earlier evidence remains in effect.",
     g?.reference_file && "Three independent serial starts · Same verified answers for both candidate loads · Only final text scored",
@@ -304,7 +306,8 @@ function adjustment(e, newer) {
     ${newer ? `<br><a href="${esc(writeBoard({ ...state, older: true, q: "", run: newer.id }))}">View Protocol ${esc(newer.protocol)} run from ${esc(newer.date)}</a> · ${esc(newer.badge.label)}` : ""}
     ${lines.join("")}</p>
     <details class="evidence"><summary>Protocol ${esc(s.protocol)} · score evidence</summary>
-    ${g?.reference_file ? `<p><a href="https://github.com/Enntity/sparkmodelbench/blob/main/leaderboard/references/${encodeURIComponent(g.reference_file)}" target="_blank" rel="noopener">Reference setup, answers and token traces</a> · SHA-256 ${esc(g.reference_sha256.slice(0, 12))}…</p>` : ""}
+    ${g?.reference_file ? `<p><a href="https://github.com/Enntity/sparkmodelbench/blob/main/leaderboard/references/${encodeURIComponent(g.reference_file)}" target="_blank" rel="noopener">Reference setup, answers and token traces</a> · SHA-256 ${esc(g.reference_sha256.slice(0, 12))}…<br>
+      <a href="https://github.com/Enntity/sparkmodelbench/blob/main/leaderboard/runs/${encodeURIComponent(e.id)}/${encodeURIComponent(g.candidate_file)}" target="_blank" rel="noopener">Candidate replies and finish reasons</a></p>` : ""}
     ${evidence.filter(Boolean).map((line) => `<p>${esc(line)}</p>`).join("")}</details>`;
 }
 

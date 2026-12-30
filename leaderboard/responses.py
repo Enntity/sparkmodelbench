@@ -128,3 +128,29 @@ def requests_for_candidate(family):
             # as "Thinking effort level: 0". String-only APIs reject a float.
             request["chat_template_kwargs"] = {"reasoning_effort": "none"}
         yield request
+
+
+TASKS = ("Python list", "journal", "JSON escape", "ring buffer", "ordered lookup",
+         "JSON lookup", "stack", "SQL")
+
+
+def incomplete(first, second):
+    """Give users the failed task, not private reasoning or server error text."""
+    problems = []
+    for label, a, b in zip(TASKS, first, second, strict=True):
+        reasons = []
+        for item in (a, b):
+            if visible(item):
+                continue
+            if item.get("error"):
+                reasons.append("request failed")
+            elif item.get("finish") == "length":
+                reasons.append("token limit")
+            elif item.get("finish") != "stop":
+                reasons.append("abnormal stop")
+            else:
+                reasons.append("no clean final answer")
+        if reasons:
+            cause = " and ".join(dict.fromkeys(reasons))
+            problems.append(f"{label} ({cause}" + (", both passes" if len(reasons) == 2 else "") + ")")
+    return problems
