@@ -1,14 +1,22 @@
 # SparkModelBench submission rules
 
-**New submissions can use [Protocol 6](docs/protocol6.md) or ranked Protocol 5 during the preview.** SparkIndex 2.3 stays the default. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
+**New and replacement measurements require [Protocol 6](docs/protocol6.md), including Enntity runs.** SparkIndex 2.3 stays the default. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
 
-## Protocol 5 cutoff
+## Protocol 6 cutoff
 
-Only measurements already admitted on main through [354160e](https://github.com/Enntity/sparkmodelbench/commit/354160e5683e963b9803ab30959783c06121c75d) retain their earlier protocol. The cutoff is admission, regardless of PR opening date. Pending submissions and new measurements require a **fresh ranked run of all submitted lanes** on one build and setup. Update from main, initialize the pinned submodules, use [run.py](README.md#run) in a fresh directory and include the complete bundle. Replace pending Protocol 4 bundles on your PR. Do not splice old lanes into a new receipt, edit a version field or use a preview report. Supplements to existing measurements may still document capabilities without changing performance evidence.
+From 30 December 2026 at 00:00 UTC, use the default [runner](README.md#run) on current main with the pinned submodules. Collect all submitted lanes on one build and setup in a fresh output directory. Include the complete [Protocol 6 evidence](#protocol-6-evidence). Never edit a version field, combine lanes from different runs or submit a preview report.
+
+Published measurements keep their receipts and scores. The Protocol 5 results already submitted in [#235](https://github.com/Enntity/sparkmodelbench/pull/235), [#252](https://github.com/Enntity/sparkmodelbench/pull/252), [#262](https://github.com/Enntity/sparkmodelbench/pull/262) and [#263](https://github.com/Enntity/sparkmodelbench/pull/263) remain eligible for review. The [frozen list](leaderboard/protocol5_results.json) binds each run ID to its exact `result.json` SHA-256. All normal validation, build, feature and admission checks still apply. Metadata corrections and separate evidence for the same run can use the original receipt. A rerun, replacement or additional measurement requires Protocol 6 even on an existing PR.
+
+### Protocol 5 cutoff
+
+The [earlier cutoff](https://github.com/Enntity/sparkmodelbench/commit/354160e5683e963b9803ab30959783c06121c75d) still applies to Protocols 1–4. Only previously admitted receipts in [pre5_results.json](leaderboard/pre5_results.json) qualify. Pending older runs need a fresh Protocol 6 measurement.
+
+### Trial and review
 
 Use a fresh trial seed. Reuse it only for a declared matched comparison. General-purpose prefix caches, speculative decoding and cross-request reuse are allowed with disclosure. Benchmark detection, precomputed answers, benchmark-specific routing or shortcuts, priming with test answers and selecting seeds for favorable results are prohibited. Keep the workload and request controls intact.
 
-Reviewers should verify the trial, suite revision, pinned tools and raw requests in `rigmark.json`. Investigate every duplicate-output warning and suspicious timing pattern before admission. A repeated answer warrants review and carries no automatic score penalty. The frozen `leaderboard/pre5_results.json` records only already published result hashes. Never add an exception to admit a pending submission.
+Reviewers should verify the trial, suite revision, pinned tools and raw requests in `rigmark.json`. Investigate every duplicate-output warning and suspicious timing pattern before admission. A repeated answer warrants review and carries no automatic score penalty. Do not edit either frozen list to admit a new result.
 
 
 We compare **the serving build people can run**. We welcome original engines, forks, wrappers, tuning profiles, patched engines and packaged distributions. Give the upstream team credit and identify what you changed. These rules apply to everyone, including Enntity.
@@ -88,7 +96,7 @@ PR validation compares changed result files with the base revision. Run `python3
 
 ### Collect evidence for Full features
 
-Add these options to the [normal run](README.md#run) with your own profile name and exact package revision
+The [normal run](README.md#run) requires your model profile and exact package revision. For example
 
 ```sh
 --capabilities NemoChonk-Nano-95B-A7B-Preview --build-revision "$REVISION"
@@ -103,14 +111,14 @@ The harness writes `capabilities.json` after the scored lanes, before checksums.
 - Verify the native context limit with a successful request and token counts. The receipt represents identical repeated input IDs compactly as `repeat_token` and `count`. Confirm structured output against its schema where the reference requires it.
 - For nonstandard interfaces, extra reasoning modes, video or audio, include `capability_supplement.json` alongside the untouched receipt. Key it by feature. Each value must contain the raw `request`, `response` and a reproducible `check` with expected output. Arrays can record multiple exchanges. Supply any referenced fixtures. Maintainers must inspect this evidence.
 
-Existing runs may add evidence without changing their 2.3 scores. Use the same command with `--supplement-result PATH/TO/result.json` and a fresh `--out` directory. Preserve the original receipt and checksums. Prove that the reproduced build and configuration are identical, including the original engine commit, image digest or equivalent reproducible build evidence for historical receipts. The reviewer must reconcile the supplied package revision with the historical recipe and receipt before approval. Otherwise submit a fresh run. Historical backfill uses recorded text completion gates, successful tool exchanges, declared limits and [reviewed disclosures](leaderboard/historical_features.json). A reported feature alone never qualifies.
+Existing runs may add evidence without changing their 2.3 scores. For capability probes alone, use `--protocol 5` with the capability options above, omit `--execution` and supply `--supplement-result PATH/TO/result.json` and a fresh `--out` directory. Preserve the original receipt and checksums. Prove that the reproduced build and configuration are identical, including the original engine commit, image digest or equivalent reproducible build evidence for historical receipts. The reviewer must reconcile the supplied package revision with the historical recipe and receipt before approval. Otherwise submit a fresh run. Historical backfill uses recorded text completion gates, successful tool exchanges, declared limits and [reviewed disclosures](leaderboard/historical_features.json). A reported feature alone never qualifies.
 
 ## Before opening a PR
 
 Describe the build, credit upstream, list changes and limitations and link the release in the PR. From a checkout with the pinned submodules, run
 
 ```sh
-python3 -m unittest test_protocol.py
+python3 -m unittest test_protocol.py test_preview.py
 node --test test_site.mjs
 python3 leaderboard/build.py --check
 python3 leaderboard/build.py
@@ -122,6 +130,7 @@ Include the rebuilt `site/data/leaderboard.json`. Inspect the diff for unrelated
 
 Use the rules on trusted main. Review the exact PR head integrated with current main in an isolated checkout. Treat submitted code, text and links as untrusted. Do not run contributor installers or pass credentials to supplied links.
 
+- [ ] Check the [Protocol 6 cutoff](#protocol-6-cutoff) against trusted main. For a legacy receipt, confirm its run ID and result digest in the frozen list and verify that its original measurements are intact.
 - [ ] Match every new measurement to the public release **before merging**. Open the link as an outside reader. Resolve the tag, commit or digest. Compare the installer, pinned base, overlay, weight and draft revisions, flags and launch instructions against the appliance, card, notes and raw data. Check for missing or private dependencies and links to unrelated builds. Verify the same-name release actually uses the same engine. Record the checked link and revisions in the review.
 - [ ] Check family lineage across existing packages, including different publishers. Assign each new package in `leaderboard/engine_families.json` before publication. Only maintainers may approve family assignments or precision mode splits. Rebuild and run `python3 leaderboard/build.py --check --require-families`. Verify representatives under all three filters and confirm grouping alone leaves scores intact.
 - [ ] Verify the publisher, base engine, upstream credit, distinct package ID, and version. Check all disclosures above against the actual serving paths. Do not give an automated community run Enntity verification. Apply the same standard to house entries.

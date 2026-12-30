@@ -6,7 +6,7 @@
 
 # SparkModelBench
 
-**New submissions can use [Protocol 6](docs/protocol6.md) or ranked Protocol 5 during the preview.** SparkIndex 2.3 stays the default. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
+**New and replacement measurements require [Protocol 6](docs/protocol6.md), including Enntity runs.** SparkIndex 2.3 stays the default. The [optional serving diagnostics](docs/protocol5-preview.md) contributed by Christopher Owen use a separate preview runner and do not count toward admission or scoring.
 
 **[View the Public Leaderboard →](https://enntity.github.io/sparkmodelbench/)** · [What do the labels mean?](#serving-precision) · [How is quality scored?](#reading-quality-and-prompt-nll)
 
@@ -41,9 +41,9 @@ We pin `Enntity/rigmark-quality` until these changes land upstream:
 - The Go tasks report `gofmt` but do not fail on it. The prompts never ask for formatting, and the starter files are not formatted either.
 - A server that answers to `glm-5.3-flash` by that name is accepted. The grader previously required an NVIDIA checkpoint name and failed all 12 tasks.
 
-**[Protocol 6](docs/protocol6.md)** adds execution disclosures, runner telemetry and matched ordinary generation tests to the same ranked workloads. Select it with `--protocol 6 --execution execution.json --capabilities PROFILE --build-revision REVISION`. The compatibility default remains [Protocol 5](protocol5.json).
+**[Protocol 6](docs/protocol6.md)** adds execution disclosures, runner telemetry and matched ordinary generation tests to the same ranked workloads. It is the default in `run.py`. Use `--protocol 5` only to reproduce an older run or collect legacy capability evidence. See the [cutoff and pending submissions](SUBMISSIONS.md#protocol-6-cutoff).
 
-**Protocol 5** varies all 15 interactive decode requests. Five different Go tasks, five engineering decisions and five JSON schemas and number ranges replace repeated tasks. A fresh random trial controls order and parameters. Supply the same fresh `--trial` for matched runs. The sampling seed, temperature, effort defaults, output cap, medians, completion gates and SparkIndex 2.3 weights stay the same. Code and prose gates check visible completion. Structured answers must contain exactly 50 objects with the requested integer keys, sequence and squares. The runner records the trial in `result.json` and requests, outputs, timing and duplicate flags in `rigmark.json`. Compare across protocol generations with care, especially when an engine reuses earlier output. [Admission and optimization rules](SUBMISSIONS.md#protocol-5-cutoff).
+**Protocol 5** varies all 15 interactive decode requests. Five different Go tasks, five engineering decisions and five JSON schemas and number ranges replace repeated tasks. A fresh random trial controls order and parameters. Supply the same fresh `--trial` for matched runs. The sampling seed, temperature, effort defaults, output cap, medians, completion gates and SparkIndex 2.3 weights stay the same. Code and prose gates check visible completion. Structured answers must contain exactly 50 objects with the requested integer keys, sequence and squares. The runner records the trial in `result.json` and requests, outputs, timing and duplicate flags in `rigmark.json`. Compare across protocol generations with care, especially when an engine reuses earlier output. [Admission and optimization rules](SUBMISSIONS.md#protocol-6-cutoff).
 
 **Protocol 4** added the last three changes. They affect grading only: prompts, tools and limits are the same as in protocol 3.
 
@@ -57,8 +57,14 @@ Python 3.10+, Git and Docker are required for the complete suite.
     cd sparkmodelbench
     docker build -t rigmark-quality-runtime:0.4 upstream/rigmark-quality/quality_suite
     cp upstream/rigmark/metadata.example.json appliance.json
-    # Fill in the appliance metadata before running.
-    python3 run.py --base-url http://localhost:8000 --model MODEL --metadata appliance.json --out runs/first
+    cp execution.example.json execution.json
+    # Complete both files and set MODEL, PROFILE and REVISION before running.
+    python3 run.py --protocol 6 --execution execution.json \
+      --base-url http://localhost:8000 --model "$MODEL" --metadata appliance.json \
+      --capabilities "$PROFILE" --build-revision "$REVISION" \
+      --lanes decode prefill c4 quality needles fidelity concurrency --out runs/first
+
+Use the endpoint's model alias for `MODEL`, the original model's [capability profile](leaderboard/capability_profiles.json) for `PROFILE` and the exact engine commit or artifact digest for `REVISION`. Follow the [Protocol 6 guide](docs/protocol6.md) for the execution disclosure and generation receipt.
 
 Use the same fresh `--trial` on both contenders, the same comparison ID and the same request controls. Match checkpoint, tokenizer and quantization for engine comparisons. Record hardware, image, speculation, context limit and client placement. Set `OPENAI_API_KEY` for authenticated endpoints. Use a new output directory per run. The `--lanes` option selects individual measurements.
 

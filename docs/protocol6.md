@@ -1,6 +1,6 @@
 # Protocol 6 and the SparkIndex 2.4 preview
 
-[Open the preview](https://enntity.github.io/sparkmodelbench/?score=2.4). SparkIndex 2.3 stays the default. The preview measures delivered capability, including the cost of waiting for a batched response. Optimization is welcome. Every engine, including Enntity's, uses the same formula. No score certifies mathematical equivalence.
+[Open the preview](https://enntity.github.io/sparkmodelbench/?score=2.4). All new measurements require Protocol 6. See the [cutoff for existing submissions](../SUBMISSIONS.md#protocol-6-cutoff). SparkIndex 2.3 stays the default score. The preview measures delivered capability, including the cost of waiting for a batched response. Optimization is welcome. Every engine, including Enntity's, uses the same formula. No score certifies mathematical equivalence.
 
 Christopher Owen's [repeatability, concurrency and pacing work](https://github.com/Enntity/sparkmodelbench/pull/206) and [matched comparisons](https://github.com/Enntity/sparkmodelbench/pull/209) motivated separate controls for workload, generation and admission. The [17-lane diagnostics](protocol5-preview.md) remain available without score impact. [bertholomus's reproduction and telemetry proposal](https://github.com/Enntity/sparkmodelbench/pull/242) motivated explicit execution disclosures, observed clocks and itemized context and feature costs. We keep eligibility review separate from points.
 
