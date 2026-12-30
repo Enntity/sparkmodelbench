@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { FACTS, USES, clock, loadBoard, menu, readLink, view, writeLink, written } from "./site/picks.mjs";
-import { COLUMNS, boardView, decodeBadge, details, latest, opensBoard, readBoard, scoreLink, writeBoard } from "./site/board.mjs";
+import { COLUMNS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, scoreLink, writeBoard } from "./site/board.mjs";
 
 const data = JSON.parse(readFileSync(new URL("./site/data/leaderboard.json", import.meta.url)));
 const board = loadBoard(data);
@@ -732,6 +732,43 @@ test("SparkIndex 2.4 uses its own representatives in the board, feed and picks",
   assert.equal(stable.byId.get("a").index, 80);
   assert.equal(stable.groups[0].engines[0].id, "a");
   assert.equal(readBoard("?run=a", preview).older, true);
+});
+
+test("badge groups separate strengths, limitations and missing decode evidence", () => {
+  const engine = { weights: { official: true }, support: { complete: false, limited: true, summary: "Context limited" } };
+  const row = { engine, warnings: [{ icon: "drift", label: "Predictions drift" }], awards: [] };
+  const icons = (group, official = false) => badgeGroups(row, official)[group].map((b) => b.icon);
+  assert.deepEqual(icons("positive"), ["shield"]);
+  assert.deepEqual(icons("positive", true), []);
+  assert.deepEqual(icons("negative"), ["features", "drift"]);
+  engine.preview = { protocol: 5 };
+  assert.match(badgeGroups(row).negative.find((b) => b.icon === "decode").label, /No decode receipt/);
+  engine.preview = { measured_decode: 1, pillars: { generation: 6 },
+    generation: { status: "reviewed", readiness: { 4: { incomplete: ["ordered lookup (token limit)"] } } } };
+  const gap = badgeGroups(row).negative.find((b) => b.icon === "decode");
+  assert.match(gap.about, /6.0\/12.*Four clients.*ordered lookup/);
+  engine.support = { complete: true, summary: "Full features" };
+  engine.preview.measured_decode = 2;
+  engine.preview.generation.readiness = {};
+  assert.deepEqual(icons("positive"), ["shield", "features", "decode"]);
+  engine.preview.pillars.generation = 0;
+  assert.deepEqual(icons("negative"), ["decode", "drift"]);
+  assert.equal(badgeGroups(row).negative[0].label, "Decode scored 2/2");
+});
+
+test("all feed badges have artwork and accessible copy in both scoring views", () => {
+  const html = readFileSync(new URL("./site/index.html", import.meta.url), "utf8");
+  for (const preview of [false, true]) {
+    const b = loadBoard(data, preview);
+    for (const row of latest(b, readBoard("", b))) {
+      const badges = Object.values(badgeGroups(row)).flat();
+      assert.equal(badges.filter((a) => a.icon === "decode").length, Number(!!row.engine.preview));
+      for (const { icon, label, about } of badges) {
+        assert.ok(html.includes(`id="badge-${icon}"`), icon);
+        assert.ok(label && about && !(label + about).includes("undefined"), row.engine.id);
+      }
+    }
+  }
 });
 
 test("decode badges distinguish evidence gaps and a scored zero", () => {

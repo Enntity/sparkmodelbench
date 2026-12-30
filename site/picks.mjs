@@ -340,8 +340,12 @@ export function cautionsFor(e) {
   return out;
 }
 
-export const warningsFor = (e) => [e.badges.lossy && "Predictions drift", e.badges.incomplete && "Incomplete", has(e.temperature) && `Temp ${one(e.temperature)}`].filter(Boolean);
-export const badgeWords = (e) => warningsFor(e).join(", ");
+export const warningsFor = (e) => [
+  e.badges.lossy && { icon: "drift", label: "Predictions drift", about: "The engine finds the test text harder to predict than the reference." },
+  e.badges.incomplete && { icon: "incomplete", label: "Incomplete", about: "Some prompt prediction or cold reading checks could not be verified." },
+  has(e.temperature) && { icon: "temperature", label: `Temp ${one(e.temperature)}`, about: "The server used a fixed temperature when the benchmark requested zero." },
+].filter(Boolean);
+export const badgeWords = (e) => warningsFor(e).map((w) => w.label).join(", ");
 
 export function view(board, state) {
   const { model, tier, use } = state, { value, show, max, head, label, field } = USES[use];
