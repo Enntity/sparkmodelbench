@@ -13,6 +13,11 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+if __package__:
+    from . import responses
+else:
+    import responses
+
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = json.loads((ROOT / "protocol.json").read_text())["generation"]
 # Separate from the ranked plan so a supplement never rewrites result.json.
@@ -98,10 +103,16 @@ def prompts(nonce, probe=PROBE):
 
 
 def capture(client, model, nonce):
-    requests = list(prompts(nonce))
+    return dict(probe=PROBE, plan=PLAN, nonce=nonce, model=model,
+                rows=collect(client, model, list(prompts(nonce))))
+
+
+def collect(client, model, requests, *, answers=False):
+    """Responses use ordinary calls only. Discard separate reasoning channels."""
+
     rows = []
     for width in PLAN["groups"]:
-        for mode in ["plain"] * PLAN["repeats"] + ["trace"]:
+        for mode in ["plain"] * PLAN["repeats"] + ([] if answers else ["trace"]):
             def one(payload):
                 body = dict(payload, model=model)
                 if mode == "trace":
@@ -116,6 +127,9 @@ def capture(client, model, nonce):
                     item.update(text=message.get("content") or "",
                                 reasoning=message.get("reasoning_content") or message.get("reasoning") or "",
                                 finish=choice["finish_reason"], usage=result.get("usage"))
+                    if answers:
+                        item["reasoning"] = bool(item["reasoning"])
+                        item.pop("usage")
                     if mode == "trace":
                         item["tokens"] = (choice.get("logprobs") or {}).get("content")
                 except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
@@ -130,7 +144,7 @@ def capture(client, model, nonce):
                     barrier = threading.Barrier(width)
                     batch.extend(pool.map(one, requests[pos:pos + width]))
             rows.append(dict(width=width, mode=mode, responses=batch))
-    return dict(probe=PROBE, plan=PLAN, nonce=nonce, model=model, rows=rows)
+    return rows
 
 
 def challenge(result, raw):
@@ -368,7 +382,23 @@ def assess(folder, raw, entry, result, reviews=None):
 def evidence(folder, raw, entry, result):
     version = result.get("protocol", {}).get("version")
     data = {"protocol": version}
-    generation = assess(folder, raw, entry, result)
+    source = folder / responses.FILE
+    old = folder / "generation.json"
+    generation = None
+    primary = old.exists() and json.loads(old.read_text()).get("probe") == responses.PROBE
+    if primary:
+        if (version != 6 or entry["id"] in REVIEWS or source.exists()
+                or (folder / SUPPLEMENT).exists() or (folder / "generation_reference.json").exists()):
+            raise ValueError("conflicting answer receipts")
+        source = old
+    else:
+        generation = assess(folder, raw, entry, result)
+    if source.exists() or entry["id"] in responses.REVIEWS:
+        current = answers_evidence(source, raw, entry, result)
+        if current["status"] == "reviewed" or not generation or generation["status"] != "reviewed":
+            generation = current
+        else:
+            generation["pending_answers"] = True
     if generation:
         data["generation"] = generation
     if version == 6:
@@ -457,3 +487,87 @@ if __name__ == "__main__":
         with (args.folder / "generation_reference.json").open("x") as output:
             json.dump(dict(candidate=digest(receipt), revision=args.revision, generation=baseline),
                       output, allow_nan=False)
+
+
+def answer_candidate(client, raw, revision, family):
+    """The pin binds every batch to the same reference across tiers and aliases."""
+    responses.reference(family)
+    model = json.loads(raw)["model"]
+    requests = [q for q, _ in responses.cases(family)]
+    return dict(probe=responses.PROBE, family=family, model=model, build_revision=revision,
+                result_sha256=responses.sha(raw), reference=responses.BANKS[family][1],
+                rows=collect(client, model, requests, answers=True))
+
+
+def answers_evidence(source, raw, entry, result):
+    receipt = json.loads(source.read_text())
+    if result.get("protocol", {}).get("version") == 6:
+        disclosure(result["execution"])
+    family, model = entry["model_family"], result["model"]
+    bank = responses.reference(family)
+    name, pin = responses.BANKS[family]
+    revision = receipt["build_revision"]
+    if (not re.fullmatch(r"[0-9a-f]{40}|sha256:[0-9a-f]{64}", revision)
+            or (entry.get("build_revision") and revision != entry["build_revision"])
+            or receipt["family"] != family or receipt["model"] != model
+            or receipt["probe"] != responses.PROBE or receipt["reference"] != pin
+            or receipt["result_sha256"] != responses.sha(raw)):
+        raise ValueError("answers must match the model, reference, result and build")
+    rows = receipt["rows"]
+    if not isinstance(rows, list) or [r["width"] for r in rows] != [1, 1, 4, 4]:
+        raise ValueError("need two answer batches per load")
+    for row in rows:
+        if row["mode"] != "plain":
+            raise ValueError("answer comparisons require ordinary calls")
+        for item, (req, _) in zip(row["responses"], responses.cases(family), strict=True):
+            if (item["request"] != digest(dict(req, model=model))
+                    or not 0 <= item["start_s"] < item["end_s"] < math.inf
+                    or (not item.get("error") and not isinstance(item["reasoning"], bool))):
+                raise ValueError("invalid answer exchange")
+    profiles, checks = {}, {}
+    for width in (1, 4):
+        a, b = [r["responses"] for r in rows if r["width"] == width]
+        concurrent = all(overlap(items, width) for items in (a, b))
+        scores, repeat = [], []
+        for x, y, ref in zip(a, b, bank["starts"][0]["answers"], strict=True):
+            if not (responses.visible(x) and responses.visible(y)):
+                continue
+            tokens = [(bytes(t["bytes"]), None) for t in ref["tokens"]]
+            first, second = x["text"].encode(), y["text"].encode()
+            repeat.append(first == second)
+            # Include the final stop so extra output cannot earn full credit.
+            matched = agreement(first, second, tokens)
+            exact = first == second == ref["text"].encode()
+            scores.append((matched + exact) / (len(tokens) + 1))
+        checks[str(width)] = dict(paired=len(scores), expected=len(a), overlap=concurrent,
+                                  reasoning=sum(bool(i.get("reasoning")) for i in a+b))
+        usable = concurrent and len(scores) == len(a)
+        profiles[str(width)] = dict(stable=len(a), expected=len(a), compared=len(scores), overlap=concurrent,
+                                    agreement=round(sum(scores) / len(a), 6) if usable else None,
+                                    repeat=round(sum(repeat) / len(repeat), 6) if repeat else None)
+    approved = responses.REVIEWS.get(entry["id"])
+    key = digest([entry, receipt, pin])
+    if approved and key != approved:
+        raise ValueError("answer evidence changed since review")
+    ready = any(p["agreement"] is not None for p in profiles.values())
+    return dict(probe=responses.PROBE, profiles=profiles, readiness=checks, review_key=key,
+                status=("reviewed" if approved else "awaiting review") if ready else "no usable load",
+                reference=f'{bank["checkpoint"]}@{bank["revision"]} · {bank["runtime"]}',
+                reference_file=name, reference_sha256=pin, execution=result.get("execution"),
+                errors=sum(bool(i.get("error")) for r in rows for i in r["responses"]))
+
+
+def save_answers(folder, receipt, filename=responses.FILE):
+    dest = folder / filename
+    with dest.open("x") as output:
+        json.dump(receipt, output, indent=2, allow_nan=False)
+        output.write("\n")
+    ready = True
+    for width in (1, 4):
+        a, b = [r["responses"] for r in receipt["rows"] if r["width"] == width]
+        count = sum(responses.visible(x) and responses.visible(y) for x, y in zip(a, b, strict=True))
+        concurrent = overlap(a, width) and overlap(b, width)
+        ready &= count == 8 and concurrent
+        print(f"{width} client(s) · {count}/8 visible pairs" + ("" if concurrent else " · missing overlap"))
+    print(f"Saved {dest}. Scoring requires maintainer review.")
+    return ready

@@ -285,8 +285,12 @@ function adjustment(e, newer) {
     ...Object.entries(g?.readiness || {}).map(([k, v]) =>
       `${k === "1" ? "Serial" : "Four clients"} · ${v.paired}/${v.expected} usable answer pairs${v.reasoning ? ` · ${v.reasoning} replies included reasoning` : ""}${v.overlap ? "" : " · missing overlap"}`),
     g && `Generation probe · ${g.probe} · ${g.errors} request errors`,
+    g?.pending_answers && "New shared answers awaiting review. Earlier evidence remains in effect.",
+    g?.reference_file && "Three independent serial starts · Same verified answers for both candidate loads · Only final text scored",
     g?.reference && `Reference · ${g.reference}`,
-    ...Object.entries(g?.profiles || {}).map(([k, v]) =>
+    ...Object.entries(g?.profiles || {}).map(([k, v]) => g.reference_file
+      ? `${k} at once · ${v.compared}/${v.expected} pairs${v.overlap ? "" : " · missing overlap"} · token and stop agreement ${pct(v.agreement)} · identical repeats ${pct(v.repeat)}`
+      :
       `${k} at once · ${v.stable}/${v.expected} stable · ${v.compared} paired${v.overlap ? "" : " · missing overlap"} · prefix agreement ${pct(v.agreement)} · identical repeats ${pct(v.repeat)} · trace matches ordinary output ${pct(v.trace_parity)} · shared-token TV ${v.shared_tv ?? "–"} · ΔNLL ${v.delta_nll ?? "–"} (${v.paired_tokens} tokens)`),
     s.ttft.length ? `Median wait for first token by arrival (s) · ${seconds(s.ttft)}` : "Four-stream timing unavailable",
     `Four-stream points (out of 20 before scaling) · ${s.c4.wall.toFixed(2)} wall · ${s.c4.first.toFixed(2)} startup · ${s.c4.continuity.toFixed(2)} continuity · ${s.c4.completion.toFixed(2)} completion`,
@@ -300,6 +304,7 @@ function adjustment(e, newer) {
     ${newer ? `<br><a href="${esc(writeBoard({ ...state, older: true, q: "", run: newer.id }))}">View Protocol ${esc(newer.protocol)} run from ${esc(newer.date)}</a> · ${esc(newer.badge.label)}` : ""}
     ${lines.join("")}</p>
     <details class="evidence"><summary>Protocol ${esc(s.protocol)} · score evidence</summary>
+    ${g?.reference_file ? `<p><a href="https://github.com/Enntity/sparkmodelbench/blob/main/leaderboard/references/${encodeURIComponent(g.reference_file)}" target="_blank" rel="noopener">Reference setup, answers and token traces</a> · SHA-256 ${esc(g.reference_sha256.slice(0, 12))}…</p>` : ""}
     ${evidence.filter(Boolean).map((line) => `<p>${esc(line)}</p>`).join("")}</details>`;
 }
 

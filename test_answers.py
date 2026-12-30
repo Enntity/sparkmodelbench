@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from leaderboard import protocol6 as p6, responses as r
+import verify_answers
+
+
+class Endpoint:
+    def json(self, path, payload=None):
+        if path == "/v1/models":
+            return {"data": [{"id": "demo"}]}
+        time.sleep(0.01)
+        answer = next(a for q, a in r.cases(r.INK) if dict(q, model="demo") == payload)
+        return {"choices": [{"message": {"content": answer, "reasoning": "never retain this"},
+                             "finish_reason": "stop"}]}
+
+
+class AnswerTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.entry = dict(id="demo-entry", model_family=r.INK, build_revision="a"*40)
+        self.result = dict(model="demo", protocol=dict(version=5), lanes={})
+        self.raw = json.dumps(self.result).encode()
+        (self.folder / "result.json").write_bytes(self.raw)
+        (self.folder / "entry.json").write_text(json.dumps(self.entry))
+        self.bank = dict(probe=r.PROBE, requests=[q for q, _ in r.cases(r.INK)], family=r.INK, revision="c"*40, runtime="fixture",
+                         checkpoint="fixture", image="test@sha256:" + "a"*64, files=["weights"], command="test",
+                         starts=[dict(launch=str(i), trace=i == 0,
+                                      answers=[dict(text=a, finish="stop",
+                                                    tokens=[dict(bytes=[v], logprob=-0.5) for v in a.encode()])
+                                               for _, a in r.cases(r.INK)]) for i in range(3)])
+        ref = self.folder / "references" / "test.json"
+        ref.parent.mkdir()
+        ref.write_text(json.dumps(self.bank))
+        for mock in (patch.object(r, "BASE", self.folder),
+                     patch.dict(r.BANKS, {r.INK: (ref.name, r.sha(ref.read_bytes()))}),
+                     patch.dict(r.REVIEWS, {}, clear=True)):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.path = self.folder / r.FILE
+
+    def assess(self):
+        return p6.evidence(self.folder, self.raw, self.entry, self.result)["generation"]
+
+    def test_frozen(self):
+        ref = self.folder / "references" / "test.json"
+        ref.write_text(ref.read_text() + " ")
+        with self.assertRaisesRegex(ValueError, "hash"):
+            r.reference(r.INK)
+        self.bank["starts"][2]["answers"][0]["text"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "unstable"):
+            r.check_bank(r.INK, self.bank)
+        self.bank["starts"][0]["answers"][1]["tokens"].pop()
+        with self.assertRaisesRegex(ValueError, "reconstruct"):
+            r.check_bank(r.INK, self.bank)
+
+    def test_supplement(self):
+        with self.assertRaisesRegex(ValueError, "wrong build"):
+            verify_answers.verify(self.folder, Endpoint(), "f"*40)
+        self.assertTrue(verify_answers.verify(self.folder, Endpoint()))
+        self.assertEqual(self.raw, (self.folder / "result.json").read_bytes())
+        self.assertNotIn("never retain", self.path.read_text())
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            verify_answers.verify(self.folder, Endpoint())
+        data = self.assess()
+        self.assertEqual(data["status"], "awaiting review")
+        r.REVIEWS[self.entry["id"]] = data["review_key"]
+        self.assertEqual(self.assess()["status"], "reviewed")
+        self.assertEqual([v["agreement"] for v in data["profiles"].values()], [1, 1])
+        changed = json.loads(self.path.read_text())
+        changed["rows"][0]["responses"][0]["text"] += "junk"
+        self.path.write_text(json.dumps(changed))
+        with self.assertRaisesRegex(ValueError, "changed since review"):
+            self.assess()
+        r.REVIEWS.clear()
+        self.assertLess(self.assess()["profiles"]["1"]["agreement"], 1)
+        changed["rows"][2]["responses"][0].update(start_s=12, end_s=13)
+        self.path.write_text(json.dumps(changed))
+        self.assertIsNone(self.assess()["profiles"]["4"]["agreement"])
+        changed["rows"][0]["responses"][0]["text"] = "<think>unfinished"
+        self.path.write_text(json.dumps(changed))
+        self.assertEqual(self.assess()["status"], "no usable load")
+        changed["rows"][1]["responses"][0]["request"] = "other"
+        self.path.write_text(json.dumps(changed))
+        with self.assertRaisesRegex(ValueError, "exchange"):
+            self.assess()
+
+    def test_new_capture(self):
+        self.result.update(protocol=dict(version=6), telemetry=dict(scope="remote", samples=[]),
+                           execution=dict.fromkeys(p6.FIELDS, "fixture"))
+        self.raw = json.dumps(self.result).encode()
+        answers = p6.answer_candidate(Endpoint(), self.raw, self.entry["build_revision"], r.INK)
+        p6.save_answers(self.folder, answers, "generation.json")
+        self.assertEqual(self.assess()["profiles"]["1"]["agreement"], 1)
+        self.raw += b" "
+        with self.assertRaisesRegex(ValueError, "match"):
+            self.assess()
+
+
+class PublishedReferences(unittest.TestCase):
+    def test_published(self):
+        for family in r.BANKS:
+            with self.subTest(family=family):
+                r.reference(family)

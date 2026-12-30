@@ -11,7 +11,7 @@ import secrets
 import subprocess
 import sys
 
-from leaderboard import capabilities, decode5, protocol6
+from leaderboard import capabilities, decode5, protocol6, responses
 from card import render
 from fidelity import measure_fidelity
 from field_guide import capture
@@ -87,7 +87,7 @@ def main():
     elif not args.generation_only and (args.supplement_result or args.skip_feature or args.build_revision):
         p.error("specify --capabilities PROFILE")
     dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
-                                     "run.py", "leaderboard/protocol6.py", "protocol5.json", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
+                                     "run.py", "leaderboard/protocol6.py", "leaderboard/responses.py", "protocol5.json", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
                                      "fidelity.py", "needles.py", "fidelity_corpus.json"])
     if dirty:
         p.error("commit changes to measured workload files before starting a run")
@@ -116,12 +116,17 @@ def main():
         if args.protocol == 6:
             entry_path = args.supplement_result.parent / "entry.json"
             if entry_path.is_file():
-                pinned = json.loads(entry_path.read_text()).get("build_revision")
+                submitted = json.loads(entry_path.read_text())
+                if submitted.get("model_family") in responses.BANKS:
+                    p.error("use verify_answers.py for this model")
+                pinned = submitted.get("build_revision")
                 if pinned and pinned != args.build_revision:
                     p.error("supplement must match the original build revision")
             if prior.get("protocol", {}).get("version") == 6 and settings != prior.get("execution"):
                 p.error("supplement must match the original execution profile")
             original = args.supplement_result.parent / "generation.json"
+            if original.exists() and json.loads(original.read_text()).get("probe") == responses.PROBE:
+                p.error("shared answer receipt already captured")
             if original.exists():
                 previous = protocol6.read_candidate(original, raw, {"build_revision": args.build_revision}, prior)
                 if previous["generation"].get("probe", protocol6.LEGACY) != protocol6.LEGACY:
@@ -243,7 +248,12 @@ def main():
     if args.protocol == 6:
         result["telemetry"] = monitor.finish()
         write(summary, result)
-        write_generation(out, client, summary.read_bytes(), args.build_revision, settings)
+        if args.capabilities in responses.BANKS:
+            answers = protocol6.answer_candidate(client, summary.read_bytes(), args.build_revision, args.capabilities)
+            if not protocol6.save_answers(out, answers, "generation.json"):
+                print("Incomplete answer pairs or missing overlap. Keep and disclose this capture.", file=sys.stderr)
+        else:
+            write_generation(out, client, summary.read_bytes(), args.build_revision, settings)
     if args.capabilities:
         write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
               summary.read_bytes(), args.build_revision, args.skip_feature))
