@@ -64,7 +64,7 @@ Python 3.10+, Git and Docker are required for the complete suite.
       --capabilities "$PROFILE" --build-revision "$REVISION" \
       --lanes decode prefill c4 quality needles fidelity concurrency --out runs/first
 
-Use the endpoint's model alias for `MODEL`, the original model's [capability profile](leaderboard/capability_profiles.json) for `PROFILE` and the exact engine commit or artifact digest for `REVISION`. Follow the [Protocol 6 guide](docs/protocol6.md) for the execution disclosure and generation receipt.
+Use the endpoint's model alias for `MODEL`, the original model's [capability profile](leaderboard/capability_profiles.json) for `PROFILE` and the exact engine commit or artifact digest for `REVISION`. Follow the [Protocol 6 guide](docs/protocol6.md) for the execution disclosure and generation receipt. Before stopping the server, check that both decode fidelity loads report **8/8 usable pairs** with no overlap warning. [If either check fails](docs/protocol6.md#check-the-generation-capture), preserve the files and report the limitation. Maintainers collect the independent reference.
 
 Use the same fresh `--trial` on both contenders, the same comparison ID and the same request controls. Match checkpoint, tokenizer and quantization for engine comparisons. Record hardware, image, speculation, context limit and client placement. Set `OPENAI_API_KEY` for authenticated endpoints. Use a new output directory per run. The `--lanes` option selects individual measurements.
 

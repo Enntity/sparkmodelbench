@@ -19,9 +19,19 @@ Use a fresh trial. Pass the same fresh `--trial` to matched contenders. Keep the
 
 Protocol 6 records execution and scoped observations in result.json, plus generation.json with the exact result digest, tested revision, prompt identifiers, response text, finish reasons, usage, request timestamps, token traces when available and errors. Local nvidia-smi sampling every two seconds is best effort. A loopback URL can be forwarded and multiple nodes may serve a request. The runner's device list, driver and clock readings cannot establish cluster identity. Remote endpoints and missing telemetry cost zero. Preserve all C4 event files. The builder checks Protocol 6 timings against those events and exposes first-event and first-visible timestamps from round start alongside inter-event gaps. An ordinary first token can include reasoning.
 
+## Check the generation capture
+
+The runner automatically collects decode fidelity evidence. Keep the server running until you see the serial and four-client checks. Each should report **8/8 usable pairs**. The four-client requests must also overlap. A warning means that load cannot score. The runner saves the evidence even when the check fails. This does not invalidate the ranked lanes.
+
+The current probe, `visible-v2`, sends `chat_template_kwargs.enable_thinking=false` on every ordinary and traced request, on both sides of the comparison. It omits `reasoning_effort` so a conflicting effort cannot turn thinking back on. These controls apply only to generation fidelity. The ranked workloads, output budgets and capability probes keep their own settings.
+
+If a load fails, inspect `generation.json` for request errors, empty text, separate reasoning, length limits and timing. Check whether this exact model, template and server honor the non-thinking request. A reasoning-only response is unusable even if the server returned HTTP 200. Missing candidate log probabilities alone are fine. Preserve failed exchanges and disclose unsupported controls. Do not strip reasoning, increase the budget, change the server preset or splice together successful requests. A different build or serving configuration needs a new benchmark.
+
+**Already submitted with the original probe?** We are collecting corrected captures for the affected runs. Keep your original files. You do not need to repeat the benchmark. If the exact setup cannot be reproduced by a maintainer, we may ask for just the generation supplement below. Contributors never need to supply an independent reference.
+
 ## Add decode fidelity to an existing run
 
-Use the same public build, checkpoint, tokenizer, template, hardware, serving flags, model alias and appliance metadata as the published run. If the entry has no pinned revision, include evidence that a maintainer can use to identify the original build. If you cannot reproduce it, submit a fresh benchmark. If the run already has a `generation.json`, request a review of that receipt first.
+Use the same public build, checkpoint, tokenizer, template, hardware, serving flags, model alias and appliance metadata as the published run. If the entry has no pinned revision, include evidence that a maintainer can use to identify the original build. If you cannot reproduce it, submit a fresh benchmark. If the run has a current `visible-v2` receipt, request review of that receipt first.
 
 ```sh
 RUN="leaderboard/runs/$SLUG"
@@ -30,7 +40,12 @@ python3 run.py --protocol 6 --generation-only --supplement-result "$RUN/result.j
   --base-url "$CANDIDATE_URL" --model "$MODEL" --out runs/supplement
 ```
 
-Use a fresh output directory. This command collects serial and four-client generation evidence without repeating the ranked lanes or capability probes. It binds the receipt to the original result and checks any recorded build revision and Protocol 6 execution profile. Inspect the output for sensitive information. Copy only `runs/supplement/generation.json` into the original entry directory. Preserve the original result, entry, date, protocol and checksums. Rebuild with `python3 leaderboard/build.py` and submit the receipt, updated leaderboard and reproduction details in a separate PR.
+Use a fresh output directory. This command collects serial and four-client generation evidence without repeating the ranked lanes or capability probes. It binds the receipt to the original result and checks any recorded build revision and Protocol 6 execution profile. Inspect the output for sensitive information. Copy the single output file into the original entry directory without overwriting anything.
+
+- With an original `generation.json` from the first probe, the command writes `generation_supplement.json`. It binds the original file by SHA-256 as well as the result, execution profile and build revision.
+- Without an earlier generation receipt, the command writes `generation.json`.
+
+Preserve the original generation file, result, entry, date, protocol and checksums. Rebuild with `python3 leaderboard/build.py` and submit the receipt, updated leaderboard and reproduction details in a separate PR.
 
 A maintainer verifies the match and collects the independent reference described below. Each unreviewed or unmeasured load earns zero. Reviewed agreement can add up to six points per load to the 2.4 score. Verification gives no ranking priority and cannot supply missing prompt evidence. SparkIndex 2.3 standings stay unchanged.
 
@@ -38,7 +53,7 @@ A maintainer verifies the match and collects the independent reference described
 
 The trial determines eight prompts in four domains at two lengths (plain or 768 synthetic context records, with 64 or 256 output tokens). Each load runs the same prompts twice through ordinary greedy chat, then once with top-five token log probabilities requested. Loads are serial and four simultaneous clients, 48 requests per endpoint. The harness captures request overlap. Server scheduling remains the engine's choice. The reference is separate so contributors need no second cluster.
 
-A maintainer collects an independent baseline in a copy of the submission with its entry.json. Use a trusted original checkpoint implementation, pinned tokenizer, matching chat template and generation settings, with target precision, cache dtype and reference launch recipe documented in the review. Match the reference build across competitors in a model variant. Use separate credentials. The reference command regenerates requests locally from the challenge.
+Check the ordinary answer pairs and overlap first. If neither load qualifies, a reference cannot recover points. A maintainer collects an independent baseline in a copy of the submission with its entry.json. Use a trusted original checkpoint implementation, pinned tokenizer, matching chat template and generation settings, with target precision, cache dtype and reference launch recipe documented in the review. Match the reference build across competitors in a model variant. Use separate credentials. The reference command regenerates requests locally from the challenge. It selects the bound supplement when present. Never compare different probe versions or use a candidate as its own reference.
 
 ```sh
 python3 -m leaderboard.protocol6 runs/candidate --base-url "$REFERENCE_URL" \
