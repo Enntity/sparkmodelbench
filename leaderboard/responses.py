@@ -68,6 +68,7 @@ FILE = "answers.json"
 REVIEWS = json.loads((BASE / "answer_reviews.json").read_text())
 BANKS = {
     INK: ('Inkling-2-Mini-answers-v3.json', '283f4782e776a41c0d7c6500abe080466939d7a268ff686dc72d6ecae20b61b9'),
+    QWEN: ('Qwen4-35B-A3B-answers-v3.json', 'f34b677d8d259b028e598f2527a7e0a06ef83aed055aeb8096d31e85c2dfc01b'),
 }
 
 
