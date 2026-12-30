@@ -1144,10 +1144,10 @@ class UnscoredTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "entry.json").write_text("{}")
-            (root / "result.json").write_text('{"protocol":{"version":5}}')
+            (root / "result.json").write_text('{"protocol":{"version":6},"experimental":true}')
             run, errors = load_and_validate_run(root)
             self.assertIsNone(run)
-            self.assertIn("Protocol 5", errors[0])
+            self.assertIn("preview or modified plan", errors[0])
 
     def test_preview_export_excludes_raw_text_and_errors(self):
         from preview_report import summaries
