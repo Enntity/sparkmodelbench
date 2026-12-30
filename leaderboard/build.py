@@ -701,9 +701,6 @@ def load_and_validate_run(run_dir: Path, require_attempts=False):
         return None, [f"{run_dir.name}: {exc}"]
     try:
         evidence = protocol6.evidence(run_dir, result_bytes, entry, result)
-        if require_attempts and result["protocol"]["version"] == 6:
-            if evidence["generation"]["probe"] != protocol6.PROBE or (run_dir / protocol6.SUPPLEMENT).exists():
-                raise ValueError("new Protocol 6 runs require visible-v2 in generation.json")
     except (TypeError, ValueError, KeyError, AttributeError, OSError, OverflowError) as exc:
         return None, [f"{run_dir.name}: generation evidence: {exc}"]
     compiled = {

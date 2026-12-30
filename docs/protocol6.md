@@ -25,9 +25,11 @@ The runner automatically collects decode fidelity evidence. Keep the server runn
 
 The current probe, `visible-v2`, sends `chat_template_kwargs.enable_thinking=false` on every ordinary and traced request, on both sides of the comparison. It omits `reasoning_effort` so a conflicting effort cannot turn thinking back on. These controls apply only to generation fidelity. The ranked workloads, output budgets and capability probes keep their own settings.
 
+Some checkpoints require reasoning. For example, the Muse-Glimmer 1.5 template accepts low, medium, high or xhigh effort. The non-thinking request can still return reasoning only. Both loads then earn zero, with no need to resubmit the same evidence. A usable pair means the server returned visible text. It says nothing about semantic correctness or how closely the output matches the reference.
+
 If a load fails, inspect `generation.json` for request errors, empty text, separate reasoning, length limits and timing. Check whether this exact model, template and server honor the non-thinking request. A reasoning-only response is unusable even if the server returned HTTP 200. Missing candidate log probabilities alone are fine. Preserve failed exchanges and disclose unsupported controls. Do not strip reasoning, increase the budget, change the server preset or splice together successful requests. A different build or serving configuration needs a new benchmark.
 
-**Already submitted with the original probe?** We are collecting corrected captures for the affected runs. Keep your original files. You do not need to repeat the benchmark. If the exact setup cannot be reproduced by a maintainer, we may ask for just the generation supplement below. Contributors never need to supply an independent reference.
+**Already submitted with the original probe?** We are collecting corrected captures for the affected runs. Earlier Protocol 6 captures remain valid evidence of the original attempt, including those already in review. Keep your original files. You do not need to repeat the benchmark. If the exact setup cannot be reproduced by a maintainer, we may ask for just the generation supplement below. Contributors never need to supply an independent reference.
 
 ## Add decode fidelity to an existing run
 
