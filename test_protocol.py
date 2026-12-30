@@ -190,7 +190,7 @@ class ProtocolTest(unittest.TestCase):
                 hardware="cpu", topology="none", model="test", model_revision="1", quantisation="none",
                 kv_cache_dtype="none", serving_engine="fixture", context_limit=4096, competing_traffic="none")))
             try:
-                run = subprocess.run([sys.executable, root / "run.py", "--base-url",
+                run = subprocess.run([sys.executable, root / "run.py", "--protocol", "5", "--base-url",
                                       f"http://127.0.0.1:{server.server_port}", "--model", "test",
                                       "--metadata", meta, "--out", Path(tmp) / "out", "--lanes", "concurrency"],
                                      capture_output=True, text=True)
@@ -206,6 +206,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(lane["8"]["output_tokens"], [8 * 256] * plan["rounds"])
         self.assertEqual(len(seen), sum(plan["levels"]) * plan["rounds"])
         self.assertTrue(all(b["max_tokens"] == plan["output"] and b["reasoning_effort"] == "low" for b in seen))
+        self.assertIn("Ranked Protocol 5", card)
         self.assertIn("## RigMark · concurrency", card)
 
     def test_concurrency_is_not_a_default_lane(self):
@@ -727,11 +728,12 @@ class SparkIndexPreviewTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 return proc.stdout
             try:
-                cli("run.py", "--protocol", "6", "--model", "test", "--base-url", url,
+                cli("run.py", "--model", "test", "--base-url", url,
                     "--metadata", path/"meta.json", "--execution", path/"execution.json", "--out", out,
                     "--capabilities", profile, "--build-revision", revision, "--lanes", "prefill", "--portable", *skip)
                 result = json.loads((out / "result.json").read_text())
                 self.assertEqual(result["protocol"]["version"], 6)
+                self.assertIn("Ranked Protocol 6", (out/"CARD.md").read_text())
                 self.assertEqual(result["telemetry"]["scope"], "runner")
                 self.assertIn("generation.json", (out/"SHA256SUMS").read_text())
                 (out/"entry.json").write_text(json.dumps(dict(id="test", build_revision=revision)))
@@ -1254,6 +1256,28 @@ class BuildIdentityTest(unittest.TestCase):
 
 
 class RankedDecodeTests(unittest.TestCase):
+    def test_protocol5_cutoff_preserves_exact_receipts_and_replay(self):
+        from leaderboard import build as lb
+        import shutil
+
+        source = lb.RUNS_DIR / "inkling-gb10-v0226"
+        self.assertEqual(json.loads((source / "result.json").read_bytes())["protocol"]["version"], 5)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / source.name
+            shutil.copytree(source, folder)
+            self.assertEqual(lb.load_and_validate_run(folder)[1], [])
+            result = folder / "result.json"
+            original = result.read_bytes()
+            result.write_bytes(original + b" ")
+            self.assertIn("require Protocol 6", lb.load_and_validate_run(folder)[1][0])
+            result.write_bytes(original)
+            clone = folder.rename(Path(tmp) / "new-run")
+            self.assertIn("require Protocol 6", lb.load_and_validate_run(clone)[1][0])
+            clone.rename(folder)
+            # Even a grandfathered result must pass the original decode replay.
+            (folder / "rigmark.json").write_text("{}")
+            self.assertIn("invalid ranked receipt", lb.load_and_validate_run(folder)[1][0])
+
     def test_matched_and_fresh(self):
         from leaderboard.decode5 import cases
         a = list(cases("paired"))

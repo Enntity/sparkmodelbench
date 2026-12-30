@@ -18,6 +18,8 @@ else:
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORICAL = json.loads((ROOT / "leaderboard/pre5_results.json").read_text())
+# These published and already submitted Protocol 5 receipts must still pass replay.
+PROTOCOL5_RESULTS = json.loads((ROOT / "leaderboard/protocol5_results.json").read_text())
 RUNS_DIR = ROOT / "leaderboard" / "runs"
 OUT_PATH = ROOT / "site" / "data" / "leaderboard.json"
 
@@ -396,9 +398,13 @@ def load_and_validate_run(run_dir: Path, require_attempts=False):
             return None, [f"{run_dir.name}: historical result.json changed"]
     else:
         try:
+            if result["protocol"]["version"] == 5:
+                if PROTOCOL5_RESULTS.get(run_dir.name) != hashlib.sha256(result_bytes).hexdigest():
+                    return None, [f"{run_dir.name}: new or replaced measurements require Protocol 6. "
+                                  "Only unchanged Protocol 5 receipts submitted before the cutoff qualify."]
             decode5.validate(run_dir, result)
         except (KeyError, IndexError, TypeError, ValueError, OSError, OverflowError) as exc:
-            return None, [f"{run_dir.name}: ranked Protocol 5 or 6 required ({exc})"]
+            return None, [f"{run_dir.name}: invalid ranked receipt. New measurements require Protocol 6 ({exc})"]
 
     for field in REQUIRED_ENTRY_FIELDS:
         if not entry.get(field):
@@ -792,6 +798,13 @@ def build(check_only=False, require_families=False, evidence_since=None):
     # receipts and changes to the scoring code do not reset this boundary.
     changed = set()
     if evidence_since:
+        # Submitted receipts cannot grant themselves a legacy exception.
+        frozen = subprocess.check_output(
+            ["git", "diff", "--name-only", "--diff-filter=MDT", "--no-renames", evidence_since, "--",
+             "leaderboard/pre5_results.json", "leaderboard/protocol5_results.json"], cwd=ROOT, text=True)
+        if frozen:
+            print(f"VALIDATION ERROR: frozen protocol receipts changed: {frozen.strip()}", file=sys.stderr)
+            return 1
         paths = subprocess.check_output(
             ["git", "diff", "--name-only", "-z", evidence_since, "--", "leaderboard/runs/*/result.json"],
             cwd=ROOT, text=True)

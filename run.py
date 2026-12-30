@@ -53,8 +53,8 @@ def main():
     p.add_argument("--supplement-result", type=Path, help="only collect probes for an existing result, in a fresh output folder")
     p.add_argument("--generation-only", action="store_true",
                    help="capture generation.json alone for an existing result with --protocol 6")
-    p.add_argument("--protocol", type=int, choices=(5, 6), default=5,
-                   help="6 collects matched generation evidence and execution disclosures")
+    p.add_argument("--protocol", type=int, choices=(5, 6), default=6,
+                   help="6 (default) is required for new measurements. Use 5 for historical reproduction only")
     p.add_argument("--execution", type=Path, help="Protocol 6 execution profile JSON")
     args = p.parse_args()
     protocol = PLAN if args.protocol == 6 else json.loads((ROOT / "protocol5.json").read_text())
