@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=18";
+import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=19";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -107,7 +107,7 @@ function toSection(group, engines, state) {
   const awards = (e) => (e.archived ? [] : [
     official.length < ranked.length && e.weights.official && e.exact === Math.max(...official.map((x) => x.exact)) && { icon: "crown", label: "Best official", about: "Highest score here on the model maker’s own weights, unmodified" },
     e.tasksOf > 0 && e.tasks === e.tasksOf && { icon: "tasks", label: "Every task passed", about: `${e.tasks} of ${e.tasksOf} agent tasks`, part: "quality" },
-    ...COLUMNS.map((c, i) => c.award && leads(e, i) && { icon: c.icon, label: c.award, about: `${c.about}. ${c.show(e)}, the best full result here`, part: c.part }),
+    ...COLUMNS.map((c, i) => c.award && leads(e, i) && { icon: c.icon, label: c.award, about: `${c.about}. ${c.show(e)}${c.unit === "seconds" ? "" : " " + c.unit}, the best full result here`, part: c.part }),
   ].filter(Boolean));
   return {
     model, tier, state: { ...state, model, tier, run: null },
@@ -184,28 +184,44 @@ export function decodeBadge(score) {
   return badge("Decode · Incomplete comparison", "No load met all reply, reference and client overlap requirements.");
 }
 
-// Group evidence independently of scoring. A missing comparison is a gap, not a failed answer.
+// A category win carries no bonus. Only the active score can award or deduct points.
 export function badgeGroups({ engine: e, awards, warnings }, official) {
-  const positive = [...awards], negative = [];
-  if (e.weights.official && !official) positive.push({ icon: "shield", label: e.weights.label, about: e.weights.says });
-  if (e.weights.published) positive.push({ icon: "package", label: e.weights.label, about: e.weights.says });
-  if (e.support.complete) {
-    positive.push({ icon: "features", label: e.support.summary, about: "All features required for this model were demonstrated." });
+  const medals = [], positive = [], negative = [], neutral = [];
+  const score = e.preview;
+  for (const award of awards) {
+    if (award.icon !== "tasks") medals.push(award);
+    else {
+      const points = score ? score.pillars.quality - e.gatePoints : e.taskPoints;
+      (points > 0 ? positive : neutral).push({ ...award, about: `${award.about} · +${one(points)} points for task checks` });
+    }
+  }
+  if (e.weights.official && !official) neutral.push({ icon: "shield", label: e.weights.label, about: e.weights.says });
+  if (e.weights.published) neutral.push({ icon: "package", label: e.weights.label, about: e.weights.says });
+
+  const costs = Object.entries(score?.deductions ?? {}).filter(([, cost]) => cost > 0);
+  if (costs.length) {
+    const about = costs.map(([key, cost]) => `−${cost.toFixed(2)} ${e.support.descriptions[key] ?? key}`).join(" · ");
+    negative.push({ icon: "features", label: "Feature deductions", about });
+  } else if (e.support.complete) {
+    const points = score?.pillars.features;
+    (points > 0 ? positive : neutral).push({ icon: "features", label: e.support.summary,
+      about: (points > 0 ? `+${one(points)} points. ` : "") + "All features required for this model were demonstrated." });
   } else {
-    negative.push({ icon: "features", label: e.support.limited ? "Feature limits" : "Features unverified",
+    neutral.push({ icon: "features", label: e.support.limited ? "Feature limits" : "Features unverified",
       about: e.support.limited ? e.support.summary : "Feature support has not been verified for this run." });
   }
-  const score = e.preview, decode = decodeBadge(score);
+  const decode = decodeBadge(score);
   if (decode) {
-    const group = score.measured_decode === 2 && score.pillars.generation > 0 ? positive : negative;
+    const points = score.pillars.generation;
     const gaps = Object.entries(score.generation?.readiness ?? {}).flatMap(([width, load]) =>
       (load.incomplete ?? []).map((reason) => (width === "1" ? "Serial" : "Four clients") + " · " + reason));
-    const points = score.measured_decode ? `Decode fidelity ${one(score.pillars.generation)}/12. ` : "";
-    group.push({ icon: "decode", label: decode.label, about: points + (score.measured_decode === 1 && gaps.length ? gaps[0] : decode.about) });
+    const detail = score.measured_decode === 1 && gaps.length ? gaps[0] : decode.about;
+    const about = `Decode fidelity ${points > 0 ? "+" : ""}${one(points)}/12. ${detail}`;
+    (points > 0 ? positive : neutral).push({ icon: "decode", label: decode.label, about });
   }
-  if (e.unavailable) negative.push({ icon: "lock", label: e.unavailable, about: "The tested build is unavailable for download." });
-  negative.push(...warnings);
-  return { positive, negative };
+  if (e.unavailable) neutral.push({ icon: "lock", label: e.unavailable, about: "The tested build is unavailable for download." });
+  neutral.push(...warnings);
+  return { medals, positive, negative, neutral };
 }
 
 const partsOf = (e) => (e.preview ? PREVIEW_PARTS : PARTS).map(([key, label, max]) => {

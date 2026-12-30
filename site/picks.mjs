@@ -135,6 +135,7 @@ function toEngine(run) {
     date: run.date, package: run.package, detail: run.precision_detail, context: run.context_limit, notes: run.notes, pillars: run.composite.pillars,
     index: run.composite.total, exact: run.composite.total_exact,
     // Task speed is left out: this ranks being right, not being quick.
+    taskPoints: s.task_checks, gatePoints: s.decode_gates,
     correct: s.task_checks + s.decode_gates + s.needles + s.fidelity_short + s.fidelity_32k,
     code: decode?.code?.tokens_s, prose: decode?.prose?.tokens_s, structured: decode?.structured?.tokens_s,
     wait32: prefill?.["32768"]?.cold_ttft_s,
