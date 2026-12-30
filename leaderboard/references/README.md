@@ -65,3 +65,4 @@ SparkChonk used the Atlas commit and tree in each release's install manifest. We
 | 0.8.3 | `faf00e363ea44d8bd4ac9a2f4fab28107029d432` | `343a7598436b15554bbb07f1db919935ed574605926c9df66a4d50789f8509bb` |
 
 * [SparkChonk 0.8.0 Spark](../runs/nemochonk-nano-95b-a7b-sparkchonk-080-dgx-spark-tp1/answers.json) matched all 32 replies.
+* [SparkChonk 0.7.0 Strict](../runs/nemochonk-nano-95b-a7b-sparkchonk-070-strict-dgx-spark-tp1/answers.json) matched all 32 replies.
