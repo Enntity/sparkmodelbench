@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Shared, serial answer banks and response-only comparisons."""
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+
+PROBE = "answers-v3"
+INK = "Inkling-2-Mini"
+QWEN = "Qwen4-35B-A3B"
+NEMO = "NemoChonk-Nano-95B-A7B-Preview"
+
+
+def cases(family):
+    """Keep expected answers out of requests. No model-generated answer key."""
+    if family not in (INK, QWEN, NEMO):
+        raise ValueError("unsupported response model")
+    mode = {INK: {"chat_template_kwargs": {"reasoning_effort": 0.0}},
+            QWEN: {"reasoning_effort": "low"},
+            NEMO: {"reasoning_effort": "low"}}[family]
+    for size in (0, 768):
+        for task in range(4):
+            def code(i):
+                return hashlib.sha256(f"{PROBE}/{size}/{task}/{i}".encode()).hexdigest()[:6].upper()
+            keys = (105, 382, 641)
+            rows = range(size) if size else keys
+            table = "".join(f"{i}: {code(i)}\n" for i in rows)
+            if task == 2:
+                # Keep each key and value explicitly paired through the stack operation.
+                table = "".join(f"[key={i}, value={code(i)}]\n" for i in rows)
+            a, b, c = map(code, keys)
+            question, answer = [
+                ("Return the values for keys 641, 105 and 382 in that order, separated by commas.",
+                 f"{c},{a},{b}"),
+                ('Write a JSON object mapping "east" to the value for 382 and "west" to the value for 641. '
+                 'Use that order and compact JSON without spaces.', f'{{"east":"{b}","west":"{c}"}}'),
+                ("A stack starts empty. Push the value for 105, push the value for 641, pop once, "
+                 "then push the value for 382. List its values from top to bottom separated by a slash.",
+                 f"{b}/{a}"),
+                ("Write one SQL statement using the value for 641 as the first string and the value for 382 "
+                 "as the second. Follow this exact format INSERT INTO jobs VALUES ('first','second');",
+                 f"INSERT INTO jobs VALUES ('{c}','{b}');"),
+            ][task]
+            prompt = ("Each row maps an integer key to a case-sensitive string.\n" + table + question +
+                      " Output only the answer. No Markdown, extra spaces or explanation.")
+            if not size:
+                question, answer = [
+                    ("What does Python print?\nxs = [3, 7, 2, 4]\nprint([x*x - 1 for x in xs[::-1]])",
+                     "[15, 3, 48, 8]"),
+                    ("A journal commits entries 101 to 107 inclusive. A follower has committed through 104. "
+                     "List missing committed IDs in ascending order as a compact JSON array.", "[105,106,107]"),
+                    ('Encode an object with keys "label" and "active" in that order as compact JSON. '
+                     'The label is a string containing north, a double quote, then pier. Active is false.',
+                     '{"label":"north\\"pier","active":false}'),
+                    ("A C ring buffer of capacity 8 has its next write at index 6. Write five items. "
+                     "List indices written in order, separated by commas.", "6,7,0,1,2"),
+                ][task]
+                prompt = question + " Output only the answer. No Markdown, extra spaces or explanation."
+            if family == QWEN and size and task == 2:
+                prompt = prompt.replace("from top to bottom", "from top (newest) to bottom (oldest)")
+            yield dict(messages=[dict(role="user", content=prompt)], temperature=0, top_p=1,
+                       max_tokens=3072, stream=False, **mode), answer
+
+
+BASE = Path(__file__).parent
+FILE = "answers.json"
+REVIEWS = json.loads((BASE / "answer_reviews.json").read_text())
+BANKS = {
+    INK: ('Inkling-2-Mini-answers-v3.json', '283f4782e776a41c0d7c6500abe080466939d7a268ff686dc72d6ecae20b61b9'),
+}
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def reference(family):
+    if family not in BANKS:
+        raise ValueError(f"No qualified answer bank for {family}")
+    name, pin = BANKS[family]
+    raw = (BASE / "references" / name).read_bytes()
+    if sha(raw) != pin:
+        raise ValueError("answer bank hash mismatch")
+    bank = json.loads(raw)
+    check_bank(family, bank)
+    return bank
+
+
+def check_bank(family, bank):
+    if bank["requests"] != [q for q, _ in cases(family)]:
+        raise ValueError("reference requests differ from the frozen challenge")
+    starts = bank["starts"]
+    if (bank["probe"] != PROBE or bank["family"] != family or len(starts) != 3
+            or len({r["launch"] for r in starts}) != 3
+            or not re.fullmatch(r"[0-9a-f]{40}", bank["revision"])
+            or not re.fullmatch(r".+@sha256:[0-9a-f]{64}", bank["image"])
+            or not bank["command"] or not bank["files"]):
+        raise ValueError("incomplete reference provenance")
+    for index, start in enumerate(starts):
+        if start["trace"] is not (index == 0):
+            raise ValueError("expected one traced and two ordinary cold starts")
+        for row, (_, expected) in zip(start["answers"], cases(family), strict=True):
+            if row["finish"] != "stop" or row["text"] != expected:
+                raise ValueError("wrong or unstable reference answer")
+            if index == 0:
+                pieces = []
+                for token in row["tokens"]:
+                    if (not isinstance(token["bytes"], list) or not token["bytes"]
+                            or not -math.inf < token["logprob"] <= 0):
+                        raise ValueError("invalid reference token")
+                    pieces.append(bytes(token["bytes"]))
+                if b"".join(pieces) != expected.encode():
+                    raise ValueError("reference tokens do not reconstruct answer")
+
+
+def visible(item):
+    text = item.get("text")
+    return (not item.get("error") and item.get("finish") == "stop" and isinstance(text, str)
+            and bool(text.strip()) and not re.search(r"<(?:/?think>|\|content_thinking\|>)", text))
+
+
+def requests_for_candidate(family):
+    for request, _ in cases(family):
+        if family == INK:
+            # The pinned template maps the named level to 0.0 and renders both
+            # as "Thinking effort level: 0". String-only APIs reject a float.
+            request["chat_template_kwargs"] = {"reasoning_effort": "none"}
+        yield request
