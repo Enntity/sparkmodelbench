@@ -86,3 +86,19 @@ SparkChonk used the Atlas commit and tree in each release's install manifest. We
 ### Released binaries
 
 * [Tortoise 0.1.41](../runs/nemochonk-nano-95b-a7b-tortoise-v0141/answers.json) matched all 32 replies. We used the [published arm64 executable](https://github.com/einfachllm/tortoise/releases/tag/v0.1.41) with SHA-256 `eb82907133a92a20fedac409a89c8e3b1637d752fa076a14db14d4572e965370` and `tortoise nemochonk --no-tui --port 8000 --host 127.0.0.1 --models-dir /models --max-context 1048576 --max-slots 10`.
+
+## MiniCPM-o 5.5
+
+[Reference and three passes](MiniCPM-o-5.5-answers-v3.json) · [OpenBMB original checkpoint](https://huggingface.co/openbmb/MiniCPM-o-5_5/tree/22e33b1e4e59ae15bf1ea925605e6c79917dfd32) · [Text model preparation, launch and pilot](minicpmo55/README.md).
+
+All three fresh vLLM servers returned all eight expected answers with normal stops. This covers the original BF16 language backbone on one GB10. The initial no-thinking pilot missed the Python and stack tasks. We enabled thinking on both endpoints and kept the task text, expected answers and 3,072-token limit unchanged.
+
+### SparkOmni 0.4.1
+
+For the [supplement](../runs/minicpm-o-55-sparkomni-041-tp1/answers.json), we rebuilt the [published server and pinned Glitter SDK](../runs/minicpm-o-55-sparkomni-041-tp1/REPRODUCE.md) from revision `7769c0067a451536dba3de2a77406d648249a4e5`. We checked all 20 pack digests and used the original native launch on one GB10 with dense FP8 attention, NVFP4 weights and DSpark-15 enabled. With that server running, execute the following command in a clean copy of the run without the supplement.
+
+```sh
+python3 verify_answers.py minicpm-o-55-sparkomni-041-tp1 --base-url http://127.0.0.1:18818
+```
+
+All 16 serial and 16 four-client responses matched exactly and stopped normally. Both four-client passes overlapped. A separate reasoning channel was present on 31 of 32 replies. The original performance and visible-v2 receipts are unchanged. The earlier no-thinking free-form probe measured 14.11% mean shared token prefix at both loads. See the recipe for the different prompts and comparison rules.

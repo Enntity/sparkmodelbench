@@ -1184,6 +1184,81 @@ class PrecisionPolicyTest(unittest.TestCase):
         self.assertEqual(lb.policy.references(rows), refs)
         self.assertEqual(lb.compute_family_anchors(family), before)
 
+    def test_prompt_only_references_are_pinned_and_reproducible(self):
+        from unittest.mock import patch
+        from leaderboard import policy
+        slug = 'minicpmo-55-bf16-nll-1'
+        model = 'MiniCPM-o 5.5'
+        root = policy.ROOT / 'leaderboard'
+        raw = (root / 'references' / (slug + '.json')).read_bytes()
+        manifest = json.loads((root / 'nll_references.json').read_text())
+        pin = manifest['independent_runs'][slug]
+        source = policy.independent_nll(slug, pin)
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            policy.independent_nll(slug, 'f' * 64)
+        with self.assertRaisesRegex(ValueError, 'source ID'):
+            policy.independent_nll('../' + slug, pin)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(policy, 'ROOT', Path(tmp)):
+            folder = Path(tmp) / 'leaderboard'
+            (folder / 'references').mkdir(parents=True)
+            dest = folder / 'references' / (slug + '.json')
+            buckets = manifest['models'][model]
+            manifest['models'] = {model: buckets}
+            pins = manifest['independent_runs']
+            starts = list(buckets['short']['runs'])
+            for name in starts:
+                file = name + '.json'
+                (folder / 'references' / file).write_bytes((root / 'references' / file).read_bytes())
+
+            def save():
+                (folder / 'nll_references.json').write_text(json.dumps(manifest))
+
+            save()
+            self.assertEqual(policy.references([])[model]['short_runs'], starts)
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                policy.references([dict(id=slug)])
+            for count in (1, 2):
+                for spec in buckets.values():
+                    spec['runs'] = starts[:count]
+                save()
+                with self.assertRaisesRegex(ValueError, 'same three'):
+                    policy.references([])
+            buckets['short']['runs'] = starts
+            save()
+            with self.assertRaisesRegex(ValueError, 'same three'):
+                policy.references([])
+            buckets['long_32k']['runs'] = starts
+            other = json.loads((folder / 'references' / (starts[1] + '.json')).read_bytes())
+            for field, value, message in (
+                    ('launch', other['launch'], 'duplicate'),
+                    ('command', source['command'] + ['--different'], 'configuration'),
+                    ('revision', 'a' * 40, 'configuration')):
+                dest.write_text(json.dumps(dict(source, **{field: value})))
+                pins[slug] = hashlib.sha256(dest.read_bytes()).hexdigest()
+                save()
+                with self.assertRaisesRegex(ValueError, message):
+                    policy.references([])
+            pins[slug] = pin
+            dest.write_bytes(raw)
+            buckets['short']['nll'] += 0.1
+            save()
+            with self.assertRaisesRegex(ValueError, 'no longer reproducible'):
+                policy.references([])
+            manifest['models'] = {'another model': buckets}
+            save()
+            with self.assertRaisesRegex(ValueError, 'wrong model'):
+                policy.references([])
+            for field in ('corpus_sha256', 'skip_tokens'):
+                damaged = json.loads(raw)
+                damaged['summary'][field] = None
+                dest.write_text(json.dumps(damaged))
+                with self.assertRaises(ValueError):
+                    policy.independent_nll(slug, hashlib.sha256(dest.read_bytes()).hexdigest())
+            source['chunks'][0]['nll_sum'] += 1
+            dest.write_text(json.dumps(source))
+            with self.assertRaisesRegex(ValueError, 'do not reproduce'):
+                policy.independent_nll(slug, hashlib.sha256(dest.read_bytes()).hexdigest())
+
     def test_nll_evidence(self):
         from leaderboard import build as lb
         p = lb.RUNS_DIR / 'glm-kindlingai-gr8-v120'

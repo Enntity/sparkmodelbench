@@ -9,6 +9,19 @@ from leaderboard import responses
 from verify_answers import Client
 
 
+def final_choice(choice, family):
+    """Split the raw MiniCPM reasoning frame at the pinned template delimiter."""
+    if family != responses.MINICPM:
+        return choice
+    message = choice["message"]
+    raw = message.get("content") or ""
+    # OpenBMB chat_template.jinja opens <think> in the generation prompt.
+    # Require exactly one close. Never strip or normalize the answer itself.
+    if raw.count("</think>") != 1 or "</think>\n\n" not in raw:
+        return dict(choice, message=dict(message, content=None))
+    return dict(choice, message=dict(message, content=raw.partition("</think>\n\n")[2]))
+
+
 def visible_tokens(choice):
     """Keep only complete generated tokens for final content, never the reasoning prefix."""
     text = choice["message"]["content"].encode()
@@ -36,7 +49,7 @@ def capture(client, family, model, trace, path):
             if trace:
                 body.update(logprobs=True, top_logprobs=0)
             reply = client.json("/v1/chat/completions", body)
-            choice = reply["choices"][0]
+            choice = final_choice(reply["choices"][0], family)
             text = choice["message"].get("content")
             ok = choice["finish_reason"] == "stop" and text == expected
             valid &= ok

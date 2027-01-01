@@ -8,6 +8,25 @@ from unittest.mock import patch
 
 from leaderboard import protocol6 as p6, responses as r
 import verify_answers
+from reference_answers import final_choice, visible_tokens
+
+
+class MiniCPMFrame(unittest.TestCase):
+    def test_only_split_the_pinned_frame(self):
+        text = " 2\n"
+        raw = "steps\n</think>\n\n" + text
+        tokens = [dict(bytes=[x], logprob=-0.2) for x in raw.encode()]
+        choice = dict(message=dict(content=raw), logprobs=dict(content=tokens))
+        visible = final_choice(choice, r.MINICPM)
+        self.assertEqual(visible["message"]["content"], text)
+        self.assertEqual(visible_tokens(visible), tokens[-len(text):])
+        self.assertEqual(choice["message"]["content"], raw)
+        self.assertIs(final_choice(choice, r.QWEN), choice)
+
+    def test_incomplete_or_ambiguous_frame_is_unusable(self):
+        for text in ("2", "steps</think>\n2", "a</think>\n\nb</think>\n\n2", None):
+            choice = dict(message=dict(content=text))
+            self.assertIsNone(final_choice(choice, r.MINICPM)["message"]["content"])
 
 
 class Endpoint:
@@ -132,3 +151,30 @@ class TraceTest(unittest.TestCase):
         for invalid in [(b"yes", b"junk"), (b"prefixyes",), (b"es",), ()]:
             with self.assertRaises(ValueError):
                 visible_tokens(choice(*invalid))
+
+
+class MiniCPMWeights(unittest.TestCase):
+    def test_only_the_language_tensors_survive_repacking(self):
+        from io import BytesIO
+        import struct
+        from leaderboard.references.minicpmo55.prepare import extract
+        header = {
+            "llm.b": dict(dtype="BF16", shape=[1], data_offsets=[8, 10]),
+            "vision": dict(dtype="BF16", shape=[2], data_offsets=[4, 8]),
+            "llm.a": dict(dtype="BF16", shape=[2], data_offsets=[0, 4]),
+        }
+        body = json.dumps(header).encode()
+        data = struct.pack("<Q", len(body)) + body + b"abcdSKIPef"
+        output = BytesIO()
+        self.assertEqual(extract(BytesIO(data), output, {"llm.a", "llm.b"}), 6)
+        output.seek(0)
+        size, = struct.unpack("<Q", output.read(8))
+        fields = json.loads(output.read(size))
+        self.assertEqual(set(fields), {"__metadata__", "a", "b"})
+        self.assertEqual(fields["a"]["data_offsets"], [0, 4])
+        self.assertEqual(fields["b"]["data_offsets"], [4, 6])
+        self.assertEqual(output.read(), b"abcdef")
+        with self.assertRaises(ValueError):
+            extract(BytesIO(data), BytesIO(), {"llm.b"})
+        with self.assertRaises(ValueError):
+            extract(BytesIO(data[:-1]), BytesIO(), {"llm.a", "llm.b"})
