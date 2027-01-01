@@ -1184,6 +1184,53 @@ class PrecisionPolicyTest(unittest.TestCase):
         self.assertEqual(lb.policy.references(rows), refs)
         self.assertEqual(lb.compute_family_anchors(family), before)
 
+    def test_prompt_only_references_are_pinned_and_reproducible(self):
+        from unittest.mock import patch
+        from leaderboard import policy
+        slug = 'minicpmo-55-bf16-nll-1'
+        model = 'MiniCPM-o 5.5'
+        root = policy.ROOT / 'leaderboard'
+        raw = (root / 'references' / (slug + '.json')).read_bytes()
+        manifest = json.loads((root / 'nll_references.json').read_text())
+        pin = manifest['independent_runs'][slug]
+        source = policy.independent_nll(slug, pin)
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            policy.independent_nll(slug, 'f' * 64)
+        with self.assertRaisesRegex(ValueError, 'source ID'):
+            policy.independent_nll('../' + slug, pin)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(policy, 'ROOT', Path(tmp)):
+            folder = Path(tmp) / 'leaderboard'
+            (folder / 'references').mkdir(parents=True)
+            dest = folder / 'references' / (slug + '.json')
+            dest.write_bytes(raw)
+            buckets = {k: dict(nll=round(source['summary'][k]['mean_nll'], 4),
+                               runs=[slug]) for k in ('short', 'long_32k')}
+            manifest.update(independent_runs={slug: pin}, models={model: buckets})
+            def save():
+                (folder / 'nll_references.json').write_text(json.dumps(manifest))
+            save()
+            self.assertEqual(policy.references([])[model]['short_runs'], [slug])
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                policy.references([dict(id=slug)])
+            buckets['short']['nll'] += 0.1
+            save()
+            with self.assertRaisesRegex(ValueError, 'no longer reproducible'):
+                policy.references([])
+            manifest['models'] = {'another model': buckets}
+            save()
+            with self.assertRaisesRegex(ValueError, 'wrong model'):
+                policy.references([])
+            for field in ('corpus_sha256', 'skip_tokens'):
+                damaged = json.loads(raw)
+                damaged['summary'][field] = None
+                dest.write_text(json.dumps(damaged))
+                with self.assertRaises(ValueError):
+                    policy.independent_nll(slug, hashlib.sha256(dest.read_bytes()).hexdigest())
+            source['chunks'][0]['nll_sum'] += 1
+            dest.write_text(json.dumps(source))
+            with self.assertRaisesRegex(ValueError, 'do not reproduce'):
+                policy.independent_nll(slug, hashlib.sha256(dest.read_bytes()).hexdigest())
+
     def test_nll_evidence(self):
         from leaderboard import build as lb
         p = lb.RUNS_DIR / 'glm-kindlingai-gr8-v120'

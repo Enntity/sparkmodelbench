@@ -209,12 +209,50 @@ def validate_nll(lane, path):
             raise ValueError(f"{bucket} chunks do not reproduce the summary")
 
 
+def independent_nll(slug, digest):
+    """Check a pinned prompt-only measurement without ranking it as an engine."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]+", slug):
+        raise ValueError("invalid NLL source ID")
+    path = ROOT / "leaderboard/references" / (slug + ".json")
+    raw = path.read_bytes()
+    if sha256(raw).hexdigest() != digest:
+        raise ValueError(f"NLL source digest mismatch for {slug}")
+    receipt = json.loads(raw)
+    if (receipt["id"] != slug or not receipt["checkpoint"]
+            or not receipt["hardware"] or not receipt["precision"] or not receipt["runtime"]
+            or not isinstance(receipt["command"], list) or not receipt["command"]
+            or not re.fullmatch(r"[0-9a-f]{40}", receipt["suite"])
+            or not re.fullmatch(r"[0-9a-f]{40}", receipt["revision"])
+            or not re.fullmatch(r".+@sha256:[0-9a-f]{64}", receipt["image"])
+            or not re.fullmatch(r"[0-9a-f]{64}", receipt["launch"])):
+        raise ValueError(f"incomplete NLL source identity for {slug}")
+    lane = receipt["summary"]
+    if (lane.get("supported") is not True or "mean_nll" not in (lane.get("long_32k") or {})
+            or len(receipt["chunks"]) != len(SHORT_IDS) + 1):
+        raise ValueError(f"incomplete NLL source for {slug}")
+    validate_nll(lane, path)
+    for chunk in receipt["chunks"]:
+        if (chunk["non_finite"] != 0 or type(chunk["scored_tokens"]) is not int
+                or chunk["scored_tokens"] <= 0 or type(chunk["prompt_tokens"]) is not int
+                or not math.isfinite(chunk["nll_sum"]) or chunk["nll_sum"] < 0):
+            raise ValueError(f"invalid NLL source chunk for {slug}")
+    return receipt
+
+
 def references(runs):
     """Versioned per-display baselines. A changed entry tag cannot alter any reference."""
     manifest = json.loads((ROOT / "leaderboard/nll_references.json").read_text())
     if manifest["corpus_sha256"] != CORPUS_SHA or manifest["skip_tokens"] != SKIP:
         raise ValueError("NLL reference corpus mismatch")
     by_id = {r["id"]: r for r in runs}
+    independent = {}
+    launches = set()
+    for slug, pin in manifest.get("independent_runs", {}).items():
+        source = independent_nll(slug, pin)
+        if slug in by_id or source["launch"] in launches:
+            raise ValueError(f"duplicate NLL source for {slug}")
+        launches.add(source["launch"])
+        independent[slug] = source
     anchors = {}
     for name, buckets in manifest["models"].items():
         anchor = {}
@@ -224,6 +262,12 @@ def references(runs):
                 raise ValueError(f"invalid {name} {key} reference")
             values = []
             for slug in ids:
+                if slug in independent:
+                    source = independent[slug]
+                    if source["model_display"] != name:
+                        raise ValueError(f"wrong model for NLL source {slug}")
+                    values.append(round(source["summary"][key]["mean_nll"], 4))
+                    continue
                 r = by_id.get(slug)
                 fid = r and r["metrics"]["fidelity"]
                 if (not fid or r["model_display"] != name or fid.get(key + "_non_finite")
