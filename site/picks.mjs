@@ -108,7 +108,9 @@ function support(run) {
     const size = key === "context" && context ? ` (native ${whole(context)})` : "";
     return [key, `${names[key]}${size} · ${value === "reported" ? "reported, unverified" : value}`];
   }));
-  return { complete, summary, descriptions, details: Object.values(descriptions), limited: limits.length > 0 };
+  const missing = limits.some(([, state]) => state === "disabled" || state === "unsupported");
+  return { complete, summary, descriptions, details: Object.values(descriptions), missing,
+    limited: limits.length > 0, limitKeys: limits.map(([key]) => key) };
 }
 
 function toEngine(run) {
