@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=19";
+import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=20";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -198,17 +198,22 @@ export function badgeGroups({ engine: e, awards, warnings }) {
   const shield = e.weights.official ? [{ icon: "shield", label: e.weights.label, about: e.weights.says }] : [];
   if (e.weights.published) neutral.push({ icon: "package", label: e.weights.label, about: e.weights.says });
 
+  // Coverage is independent of which features affect the active score.
+  const { missing, limitKeys, limited, complete, summary, descriptions } = e.support;
+  const featureIcon = missing ? "features-missing" : limited ? "features-limited"
+    : complete ? "features-full" : "features-unverified";
   const costs = Object.entries(score?.deductions ?? {}).filter(([, cost]) => cost > 0);
   if (costs.length) {
-    const about = costs.map(([key, cost]) => `−${cost.toFixed(2)} ${e.support.descriptions[key] ?? key}`).join(" · ");
-    negative.push({ icon: "features", label: "Feature deductions", about });
-  } else if (e.support.complete) {
+    const deductions = costs.map(([key, cost]) => `−${cost.toFixed(2)} ${descriptions[key] ?? key}`);
+    const otherLimits = limitKeys.filter((key) => !score.deductions[key]).map((key) => descriptions[key]);
+    negative.push({ icon: featureIcon, label: "Feature deductions", about: [...deductions, ...otherLimits].join(" · ") });
+  } else if (complete) {
     const points = score?.pillars.features;
-    (points > 0 ? positive : neutral).push({ icon: "features", label: e.support.summary,
+    (points > 0 ? positive : neutral).push({ icon: featureIcon, label: summary,
       about: (points > 0 ? `+${one(points)} points. ` : "") + "All features required for this model were demonstrated." });
   } else {
-    neutral.push({ icon: "features", label: e.support.limited ? "Feature limits" : "Features unverified",
-      about: e.support.limited ? e.support.summary : "Feature support has not been verified for this run." });
+    neutral.push({ icon: featureIcon, label: missing ? "Missing features" : limited ? "Feature limits" : "Features unverified",
+      about: limited ? summary : "Feature support has not been verified for this run." });
   }
   const decode = decodeBadge(score);
   if (decode) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=19";
-import { COLUMNS, PREVIEW_PARTS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=21";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=20";
+import { COLUMNS, PREVIEW_PARTS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=22";
 import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=11";
 
@@ -223,7 +223,7 @@ function rowBadges(row) {
   const { shield, medals, positive, negative, neutral } = badgeGroups(row);
   const prize = (b) => `<svg aria-hidden="true" viewBox="0 0 22 27"><use href="#prize"/><use href="#badge-${b.icon}" x="4" y="4" width="14" height="14"/></svg>`;
   const group = (badges, kind, label) => badges.length ? `<span class="badges ${kind}" role="group" aria-label="${label}">
-    ${badges.map((b) => `<button type="button" class="badge" aria-label="${esc(b.label)}" aria-description="${esc(b.about)}">${kind === "prizes" ? prize(b) : icon("badge-" + b.icon)}</button>`).join("")}</span>` : "";
+    ${badges.map((b) => `<button type="button" class="badge" data-icon="${b.icon}" aria-label="${esc(b.label)}" aria-description="${esc(b.about)}">${kind === "prizes" ? prize(b) : icon("badge-" + b.icon)}</button>`).join("")}</span>` : "";
   return {
     mark: group(shield, "weight-mark", "Weight provenance"),
     prizes: group(medals, "prizes", "Category awards"),

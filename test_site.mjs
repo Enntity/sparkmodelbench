@@ -734,9 +734,30 @@ test("SparkIndex 2.4 uses its own representatives in the board, feed and picks",
   assert.equal(readBoard("?run=a", preview).older, true);
 });
 
+test("feature badges distinguish missing, limited, verified and unknown support independently of points", () => {
+  const badges = (status, features, preview) => {
+    const engine = small(run("a", { capabilities: { status, features } })).byId.get("a");
+    engine.preview = preview;
+    return badgeGroups({ engine, awards: [], warnings: [] });
+  };
+  assert.equal(badges("complete", { text: "verified" }).neutral[0].icon, "features-full");
+  assert.equal(badges("unverified", { text: "verified", vision: "reported" }).neutral[0].icon, "features-unverified");
+  assert.equal(badges("limited", { context: "limited" }).neutral[0].icon, "features-limited");
+  for (const video of ["disabled", "unsupported"]) {
+    const features = { context: "limited", video };
+    const badge = badges("limited", features).neutral[0];
+    assert.equal(badge.icon, "features-missing");
+    assert.ok(badge.about.includes(`Video ${video}`));
+    const preview = { protocol: 5, pillars: { generation: 0 }, deductions: { context: 3 } };
+    const deduction = badges("limited", features, preview).negative[0];
+    assert.equal(deduction.icon, badge.icon);
+    assert.ok(deduction.about.includes(`Video · ${video}`));
+  }
+});
+
 test("medals and disclosures are separate from actual points in the active score", () => {
-  const engine = { weights: { official: true }, support: { limited: true, summary: "Context limited",
-    descriptions: { context: "Context limited" } }, taskPoints: 16, gatePoints: 5 };
+  const support = (status, features) => small(run("a", { capabilities: { status, features } })).byId.get("a").support;
+  const engine = { weights: { official: true }, support: support("limited", { context: "limited" }), taskPoints: 16, gatePoints: 5 };
   const row = { engine, warnings: [{ icon: "drift" }], awards: [{ icon: "code" }, { icon: "tasks" }] };
   const icons = (group) => badgeGroups(row)[group].map((b) => b.icon);
   assert.deepEqual(icons("medals"), ["code"]);
@@ -744,21 +765,21 @@ test("medals and disclosures are separate from actual points in the active score
   assert.match(badgeGroups(row).positive[0].about, /\+16\.0/);
   assert.deepEqual(icons("negative"), []);
   assert.deepEqual(icons("shield"), ["shield"]);
-  assert.deepEqual(icons("neutral"), ["features", "drift"]);
+  assert.deepEqual(icons("neutral"), ["features-limited", "drift"]);
   engine.preview = { protocol: 5, pillars: { quality: 25, generation: 0, features: 12 }, deductions: { context: 3 } };
   assert.match(badgeGroups(row).positive[0].about, /\+20\.0/);
-  assert.deepEqual(icons("negative"), ["features"]);
-  assert.match(badgeGroups(row).negative[0].about, /−3\.00 Context limited/);
+  assert.deepEqual(icons("negative"), ["features-limited"]);
+  assert.match(badgeGroups(row).negative[0].about, /−3\.00 Context · limited/);
   assert.match(badgeGroups(row).neutral.find((b) => b.icon === "decode").label, /No decode receipt/);
   Object.assign(engine.preview, { measured_decode: 1, deductions: {}, pillars: { quality: 25, features: 15, generation: 6 },
     generation: { status: "reviewed", readiness: { 4: { incomplete: ["ordered lookup (token limit)"] } } } });
   assert.deepEqual(icons("negative"), []);
   const gap = badgeGroups(row).positive.find((b) => b.icon === "decode");
   assert.match(gap.about, /\+6\.0\/12.*Four clients.*ordered lookup/);
-  engine.support = { complete: true, summary: "Full features" };
+  engine.support = support("complete", { context: "verified" });
   engine.preview.measured_decode = 2;
   engine.preview.generation.readiness = {};
-  assert.deepEqual(icons("positive"), ["tasks", "features", "decode"]);
+  assert.deepEqual(icons("positive"), ["tasks", "features-full", "decode"]);
   engine.preview.pillars.generation = 0;
   assert.deepEqual(icons("neutral"), ["decode", "drift"]);
   assert.equal(badgeGroups(row).neutral[0].label, "Decode scored 2/2");
