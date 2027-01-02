@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=21";
-import { COLUMNS, PREVIEW_PARTS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=23";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=22";
+import { COLUMNS, PREVIEW_PARTS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=24";
 import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=11";
 
@@ -330,6 +330,7 @@ function drawDetails(e, cells) {
       ${adjustment(e, d.newerDecode)}
       ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
+      ${e.qualification.gaps.length ? `<p class="quiet">Outside Qualified · Requires ${esc(e.qualification.gaps.join(", "))}</p>` : ""}
       <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a><button type="button" class="link" data-copy="${esc(writeBoard(state))}">Copy link</button>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
       ${reports.filter(r => r.run === e.id).map(report).join("")}
       <details><summary>Feature support · ${esc(e.support.summary)}</summary>
@@ -337,7 +338,7 @@ function drawDetails(e, cells) {
         <p>Only features required by this model are listed. Unverified means we lack evidence.</p>
       </details>
       <details><summary>Notes from the run</summary>${d.notes.map((n) => `<p>${esc(n)}</p>`).join("")}</details>
-      ${d.versions.length ? `<h3>Configurations and versions</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, q: "", official: false, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked overall" : ""}</span></li>`).join("")}</ul>` : ""}
+      ${d.versions.length ? `<h3>Configurations and versions</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, q: "", qualified: false, official: false, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked overall" : ""}</span></li>`).join("")}</ul>` : ""}
     </div></div></td></tr>`;
 }
 
@@ -347,31 +348,35 @@ function drawBoard() {
   const tab = (t, count = "") => `<a data-key="${esc(t.label)}" href="${esc(writeBoard(t.state))}"${t.current ? ' aria-current="true"' : ""}>${esc(t.label)}${count}</a>`;
   const toggle = (label, count, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label} <small>${count}</small></button>`;
   const option = (label, to, current) => `<option value="${esc(writeBoard(to))}"${current ? " selected" : ""}>${esc(label)}</option>`;
-  const home = { label: "Latest", current: !model, state: readBoard("", board) }, rest = models.slice(MODEL_TABS), other = rest.find((m) => m.current);
+  const home = { label: "Latest", current: !model, state: { ...readBoard("", board), qualified: state.qualified, official } }, rest = models.slice(MODEL_TABS), other = rest.find((m) => m.current);
   $("models").innerHTML = [home, ...models.slice(0, MODEL_TABS)].map((t) => tab(t)).join("")
     + (rest.length ? `<details><summary${other ? ' aria-current="true"' : ""}>${esc(other?.label || "More")}</summary><div>${rest.map((t) => tab(t)).join("")}</div></details>` : "");
   $("modelSelect").innerHTML = [{ ...home, label: model ? "Latest results" : "Choose a model" }, ...models].map((m) => option(m.label, m.state, m.current)).join("");
   $("tiers").innerHTML = tiers.map((t) => tab(t, ` <small>${t.count}</small>`)).join("");
-  const only = (official) => ({ ...state, official, run: null, older: false });
-  $("category").innerHTML = counts ? toggle("All engines", counts.all, !official, only(false)) + toggle("Official weights", counts.official, official, only(true)) : "";
+  const only = (key) => ({ ...state, qualified: key === "qualified", official: key === "official", run: null, older: false });
+  $("category").innerHTML = toggle("Qualified", counts.qualified, !!state.qualified, only("qualified"))
+    + toggle("All engines", counts.all, !official && !state.qualified, only("all"))
+    + toggle("Official weights", counts.official, official, only("official"));
+  $("criteria").hidden = !state.qualified;
   $("sortSelect").innerHTML = COLUMNS.map((c) => option(`Sort by ${c.label}`, { ...state, sort: c.key, reverse: false }, c.key === state.sort)).join("");
-  for (const id of ["tiers", "category", "race", "copyBoard", "sortSelect"]) $(id).hidden = !model;
+  for (const id of ["tiers", "race", "copyBoard", "sortSelect"]) $(id).hidden = !model;
+  $("race").hidden = !section || !model;
   $("copyBoard").dataset.copy = writeBoard({ ...state, run: null });
   if (document.activeElement !== $("search")) $("search").value = q;
 
   const category = official ? "official weights" : "";
-  const everything = `<a href="${esc(writeBoard({ ...state, q: "", official: false, run: null }))}">Show all engines</a>`;
-  const nothing = `${counts?.official === 0 && official && !q ? drawClosest(closest, tier) : "<p>Nothing matches.</p>"}<p>${everything}</p>`;
+  const everything = `<a href="${esc(writeBoard({ ...only("all"), q: "" }))}">Show all engines</a>`;
+  const nothing = `${counts?.official === 0 && official && !q ? drawClosest(closest, tier) : state.qualified && !q ? "<p>No current engine meets the feature and quality requirements here yet.</p>" : "<p>Nothing matches.</p>"}<p>${everything}</p>`;
   $("title").textContent = model || "Latest results";
   document.title = `${model || "Latest results"} · SparkModelBench`;
   if (model) {
     $("found").innerHTML = [units(tier), section && plural(section.rows.length, "engine")].filter(Boolean).join(" · ");
-    $("race").href = writeLink({ model, tier, use: "everything", official: official && counts.official > 0 });
+    $("race").href = writeLink({ model, tier, use: "everything", qualified: state.qualified, official });
     $("tables").innerHTML = (section ? drawTable(section) : nothing)
       + (older.count ? `<button type="button" class="secondary" data-key="older" data-go="${esc(writeBoard(older.state))}">${state.older ? "Hide" : "Show"} ${plural(older.count, "other run")}</button>` : "");
   } else {
-    const entries = latest(board, state), narrowed = q || tier || category;
-    $("found").innerHTML = [plural(entries.length, "engine"), narrowed ? tier && units(tier) : plural(models.length, "model"), category, "newest test first"].filter(Boolean).join(" · ") + (narrowed ? ` <a href="${esc(writeBoard(home.state))}">Show everything</a>` : "");
+    const entries = latest(board, state), narrowed = q || tier;
+    $("found").innerHTML = [plural(entries.length, "engine"), narrowed ? tier && units(tier) : plural(new Set(entries.map((e) => e.model)).size, "model"), category, "newest test first"].filter(Boolean).join(" · ") + (narrowed ? ` <a href="${esc(writeBoard(home.state))}">Clear filters</a>` : "");
     $("tables").innerHTML = entries.length ? drawFeed(entries) : nothing;
   }
 }
@@ -414,7 +419,7 @@ function drawPick() {
     return;
   }
   const { top, left, rival } = now;
-  const labels = { sparks: sparks(state.tier), model: state.model, weights: state.official ? "official weights" : "any weights", use: USES[state.use].label };
+  const labels = { sparks: sparks(state.tier), model: state.model, weights: state.qualified ? "qualified engines" : state.official ? "official weights" : "all engines", use: USES[state.use].label };
   for (const p of document.querySelectorAll(".question .pick")) p.textContent = labels[p.dataset.menu];
   $("answer").textContent = !top.source ? `Top result · ${top.name}` : `Run ${top.name}.`;
   $("build").innerHTML = buildLabel(top);

@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { FACTS, USES, clock, loadBoard, menu, readLink, view, writeLink, written } from "./site/picks.mjs";
+import { FACTS, USES, clock, loadBoard, menu, qualification, readLink, view, writeLink, written } from "./site/picks.mjs";
 import { COLUMNS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, scoreLink, writeBoard } from "./site/board.mjs";
 
 const data = JSON.parse(readFileSync(new URL("./site/data/leaderboard.json", import.meta.url)));
@@ -31,7 +31,7 @@ test("a bad or hostile link falls back to a real view", () => {
   for (const q of ["", "?model=nope&tier=tp9", "?for=constructor&run=__proto__&tier=tp1", "?tier=tp1&model=%3Cscript%3E", "?tier=tp4&model=Ling-3.2-air", "?%E0%A4%A"]) {
     const s = open(q);
     assert.ok(Object.hasOwn(USES, s.use));
-    assert.ok(view(board, s).top, q);
+    assert.ok(view(board, s).top || (s.qualified && view(board, s).emptyCategory), q);
   }
 });
 
@@ -225,18 +225,22 @@ test("menus always land on a tested combination", () => {
     if (official && !board.groups.find((g) => g.model === model && g.tier === tier).official.some((e) => !e.archived)) continue;
     const options = menu(kind, board, { model, tier, use: "everything", official, run: null, left: null });
     assert.equal(options.filter((o) => o.current).length, 1);
-    for (const o of options) assert.ok(view(board, o.state).top && (!view(board, o.state).emptyCategory || kind === "weights"), o.label);
+    for (const o of options) {
+      const result = view(board, o.state);
+      if (result.emptyCategory) assert.ok(o.state.qualified || o.state.official);
+      else assert.ok(result.top, o.label);
+    }
   }
 });
 
-test("the question asks which weights, and keeps the answer only where an engine runs them", () => {
+test("the picker retains the requested category even on an empty board", () => {
   const state = { model: "DeepSeek-V4.1-Flash", tier: 2, use: "code", official: true, run: null, left: null };
-  assert.deepEqual(menu("weights", board, state).map((o) => [o.label, o.current, o.state.official]), [["Any weights", false, false], ["Official weights", true, true]]);
+  assert.deepEqual(menu("weights", board, state).map((o) => [o.label, o.current, o.state.official]), [["Qualified", false, false], ["All engines", false, false], ["Official weights", true, true]]);
   const models = Object.fromEntries(menu("model", board, state).map((o) => [o.label, o]));
-  assert.deepEqual([models["Inkling-2-Mini"].state.official, models["GLM-5.3-Flash"].state.official], [true, false]);
+  assert.deepEqual([models["Inkling-2-Mini"].state.official, models["GLM-5.3-Flash"].state.official], [true, true]);
   assert.match(models["GLM-5.3-Flash"].note, /none on official weights/);
   assert.equal(models["Inkling-2-Mini"].note, `${view(board, models["Inkling-2-Mini"].state).rows.length} engines on official weights`);
-  assert.match(menu("weights", board, models["GLM-5.3-Flash"].state)[1].note, /No current entries/);
+  assert.match(menu("weights", board, models["GLM-5.3-Flash"].state)[2].note, /No current entries/);
 });
 
 test("facts cover both directions of better", () => {
@@ -324,8 +328,14 @@ test("the only engine on official weights is not called the only engine", () => 
 
 /* The leaderboard view */
 
-const table = (query = "") => boardView(board, readBoard(query, board));
-const all = readBoard("", board), current = data.runs.filter((r) => r.is_current_best);
+// Legacy coverage exercises the unrestricted standings explicitly.
+function unrestricted(query) {
+  const params = new URLSearchParams(query);
+  if (!params.has("weights")) params.set("weights", "all");
+  return readBoard(params.toString(), board);
+}
+const table = (query = "") => boardView(board, unrestricted(query));
+const all = readBoard("?weights=all", board), current = data.runs.filter((r) => r.is_current_best);
 const ids = (section) => section.rows.map((r) => r.engine.id);
 
 test("the bare page and links shared from the old page open the leaderboard, pick links open the pick", () => {
@@ -567,7 +577,7 @@ test("tabs count what they open, and only official weights can be missing", () =
   }
 });
 
-const feed = (q = "") => latest(board, readBoard(q, board));
+const feed = (q = "") => latest(board, unrestricted(q));
 
 test("the feed lists every ranked engine once, newest first, with the place its leaderboard gives it", () => {
   const entries = feed(), dates = entries.map((e) => e.engine.date);
@@ -582,7 +592,7 @@ test("the feed lists every ranked engine once, newest first, with the place its 
 
 test("the feed says whether an entry replaced an earlier version", () => {
   const b = small(run("Same", { package: "p", date: "2026-12-20" }), run("Older", { package: "p", date: "2026-12-10", is_current_best: false }), run("Alone", { package: "q", date: "2026-12-21" }));
-  assert.deepEqual(latest(b, readBoard("", b)).map((e) => [e.engine.name, e.update]), [["Alone", false], ["Same", true]]);
+  assert.deepEqual(latest(b, readBoard("?weights=all", b)).map((e) => [e.engine.name, e.update]), [["Alone", false], ["Same", true]]);
 });
 
 test("the feed narrows by search, Sparks and category, and ignores table order", () => {
@@ -642,8 +652,8 @@ test("Official weights is independent of feature support and keeps limitations v
   assert.match(b.byId.get(plain.id).weights.label, /Official/);
 });
 
-test("Full features is a badge: links to the old filter open the whole board and the plain pick", () => {
-  assert.deepEqual(readBoard("?features=full", board), all);
+test("old full-feature links respect the new default", () => {
+  assert.deepEqual(readBoard("?features=full", board), readBoard("", board));
   const link = "?model=DeepSeek-V4.1-Flash&tier=tp2";
   assert.deepEqual(readLink(link + "&features=full", board), readLink(link, board));
   assert.ok(current.some((r) => board.byId.get(r.id).support.summary === "Full features"));
@@ -652,7 +662,7 @@ test("Full features is a badge: links to the old filter open the whole board and
 test("a board without official weights offers other quants run as published, best first and without a new place", () => {
   const b = small(scored("Fast", 90, 100), scored("Mild", 70, 100, quant("nvidia/M-1-NVFP4")), scored("Best", 80, 100, quant("unsloth/M-1-GGUF (Q4)")));
   const v = boardView(b, { ...all, model: "M-1", tier: 1, official: true });
-  assert.deepEqual([v.sections.length, v.counts], [0, { all: 3, official: 0 }]);
+  assert.deepEqual([v.sections.length, v.counts], [0, { all: 3, official: 0, qualified: 0 }]);
   assert.deepEqual(v.closest.map((r) => [r.engine.name, r.place, r.of]), [["Best", 2, 3], ["Mild", 3, 3]]);
   assert.deepEqual([v.closest[0].state.official, v.closest[0].state.run], [false, "Best"]);
   assert.deepEqual(boardView(b, { ...all, model: "M-1", tier: 1 }).closest, []);
@@ -676,7 +686,7 @@ test("Official weights independently chooses one eligible run across packages in
     scored("Full", 91, 110, { ...alt, capabilities: { status: "complete" } }),
     scored("Stock", 84, 100, { ...alt, ...exact, capabilities: { status: "limited" } }),
     scored("Older", 70, 90, { ...alt, ...exact }));
-  for (const [query, id] of [["", "Stripped"], ["&weights=official", "Stock"]]) {
+  for (const [query, id] of [["&weights=all", "Stripped"], ["&weights=official", "Stock"]]) {
     const state = readBoard("?view=leaderboard" + query, b);
     const rows = boardView(b, state).sections[0].rows;
     assert.deepEqual(rows.map((r) => [r.engine.id, r.place]), [[id, 1]]);
@@ -745,10 +755,10 @@ test("SparkIndex 2.4 uses its own representatives in the board, feed and picks",
     b: { pillars, total: 80, total_exact: 80, deductions: {}, is_current_best: true },
   } };
   const stable = loadBoard(fixture), preview = loadBoard(fixture, true);
-  const state = readBoard("?model=M-1", preview);
+  const state = readBoard("?model=M-1&weights=all", preview);
   assert.equal(boardView(preview, state).sections[0].rows[0].engine.id, "b");
   assert.equal(latest(preview, state)[0].engine.id, "b");
-  assert.equal(view(preview, readLink("", preview)).top.id, "b");
+  assert.equal(view(preview, readLink("?weights=all", preview)).top.id, "b");
   assert.equal(preview.byId.get("a").raw, 80);
   assert.equal(preview.byId.get("a").index, 79.3);
   assert.equal(stable.byId.get("a").index, 80);
@@ -811,7 +821,7 @@ test("all feed badges have artwork and accessible copy in both scoring views", (
   const html = readFileSync(new URL("./site/index.html", import.meta.url), "utf8");
   for (const preview of [false, true]) {
     const b = loadBoard(data, preview);
-    for (const row of latest(b, readBoard("", b))) {
+    for (const row of latest(b, readBoard("?weights=all", b))) {
       const groups = badgeGroups(row);
       assert.deepEqual(groups.shield.map((b) => b.icon), row.engine.weights.official ? ["shield"] : []);
       assert.ok(!groups.neutral.some((b) => b.icon === "shield"));
@@ -819,7 +829,7 @@ test("all feed badges have artwork and accessible copy in both scoring views", (
       assert.ok(groups.medals.every((a) => /^(Best|Fastest)/.test(a.label)));
       assert.ok(groups.positive.every((a) => /\+\d/.test(a.about)));
       const badges = Object.values(groups).flat();
-      assert.equal(badges.filter((a) => a.icon === "decode").length, Number(!!row.engine.preview));
+      assert.equal(badges.filter((a) => a.icon === "decode").length, Number(!!row.engine.preview || row.engine.qualification.noReference));
       for (const { icon, label, about } of badges) {
         assert.ok(html.includes(`id="badge-${icon}"`), icon);
         assert.ok(label && about && !(label + about).includes("undefined"), row.engine.id);
@@ -881,5 +891,51 @@ test("revised preview shows six independent components, reconciled for every row
     assert.ok(Math.abs(parts.reduce((sum, p) => sum + p.share * p.max, 0) - e.exact) < 0.001);
     if (!e.preview.measured_decode) assert.equal(e.preview.pillars.generation, 0);
     assert.equal(e.raw, board.byId.get(e.id).index);
+  }
+});
+
+test("Qualified gates are inclusive, evidence-based and independent of score", () => {
+  const r = run("Eligible", { capabilities: { status: "complete" } });
+  const passing = { passed: 9, total: 10 };
+  const lane = { gate_passed: 9, gate_total: 10 };
+  r.metrics = { quality: passing, needles: { ...passing, depths_run: 4, depths_total: 4 },
+    decode: { code: lane, prose: lane, structured: lane },
+    fidelity: { supported: true, long_32k_status: "verified", short_delta_nll: .015, long_32k_delta_nll: .015 } };
+  const score = { measured_decode: 2, generation: { probe: "answers-v3", status: "reviewed", profiles: { 1: { agreement: .9 }, 4: { agreement: .9 } } } };
+  const gaps = () => qualification(r, score, ["M-1"]).gaps;
+  assert.deepEqual(gaps(), []);
+  for (const [obj, key, fail] of [[r.capabilities, "status", "unverified"], [r.metrics.quality, "passed", 8],
+    [r.metrics.needles, "passed", 8], [r.metrics.needles, "depths_run", 3], [lane, "gate_passed", 8],
+    [r.metrics.fidelity, "short_delta_nll", null], [r.metrics.fidelity, "long_32k_delta_nll", .0151],
+    [score.generation, "status", "pending"], [score, "measured_decode", 1],
+    [score.generation.profiles[1], "agreement", .899], [score.generation.profiles[4], "agreement", null]]) {
+    const saved = obj[key]; obj[key] = fail;
+    assert.equal(gaps().length, 1, key);
+    obj[key] = saved;
+  }
+  assert.deepEqual(qualification(r, null, []), { gaps: [], noReference: true });
+  assert.deepEqual(qualification(r, null, ["M-1"]).gaps, ["reviewed decode fidelity"]);
+});
+
+test("Qualified defaults, feed, picker, category links and empty boards agree on both scores", () => {
+  for (const preview of [false, true]) {
+    const b = loadBoard(data, preview), state = readBoard("", b), feed = latest(b, state);
+    assert.ok(state.qualified && feed.length && feed.length < current.length);
+    assert.equal(boardView(b, state).counts.qualified, feed.length);
+    assert.equal(latest(b, readBoard("?weights=all", b)).length, b.groups.flatMap((g) => g.engines).length);
+    assert.ok(view(b, readLink("", b)).top.qualification.gaps.length === 0);
+    for (const { model, tier, qualified } of b.groups) {
+      const route = readBoard("?view=leaderboard&model=" + encodeURIComponent(model) + "&tier=tp" + tier, b);
+      const table = boardView(b, route), choice = view(b, { ...route, use: "everything" });
+      const ids = qualified.filter((e) => !e.archived).map((e) => e.id);
+      assert.deepEqual(table.sections.flatMap((s) => s.rows.map((r) => r.engine.id)), ids);
+      assert.deepEqual(choice.rows.map((r) => r.engine.id), ids);
+      if (!ids.length) assert.ok(choice.emptyCategory && !choice.top);
+    }
+    for (const { engine: e, state: link } of feed) {
+      assert.ok(e.isLatest && e.support.complete && !e.qualification.gaps.length);
+      assert.equal(readBoard(writeBoard(link), b).qualified, true);
+      assert.equal(e.exact, b.byId.get(e.id).exact);
+    }
   }
 });

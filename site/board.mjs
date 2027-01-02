@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=21";
+import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=22";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -69,20 +69,21 @@ export function readBoard(search, board) {
     sort, reverse: get("dir") === (lowFirst(sort) ? "desc" : "asc"),
     q: get("q", "search") || named.q || get("hardware") || (Object.hasOwn(OLD_FILTERS, filter) ? OLD_FILTERS[filter] : ""),
     official: OFFICIAL.includes(filter),
+    ...((filter === "qualified" || (!run && !OFFICIAL.includes(filter) && filter !== "all" && !Object.hasOwn(OLD_FILTERS, filter))) && { qualified: true }),
     older: Boolean(run?.archived || (model && named.q)) || ["1", "true", "all"].includes(get("history")), run: run?.id || null,
   };
 }
 
 const lowFirst = (sort) => sort === "engine" || COLUMNS.find((c) => c.key === sort).lower === true;
 
-export function writeBoard({ model, tier, sort, reverse, q, official, older, run }) {
+export function writeBoard({ model, tier, sort, reverse, q, official, qualified, older, run }) {
   const params = new URLSearchParams({ view: "leaderboard" });
   if (tier) params.set("tier", "tp" + tier);
   if (model) params.set("model", model);
   if (sort !== "composite" || reverse) params.set("sort", sort);
   if (reverse) params.set("dir", lowFirst(sort) ? "desc" : "asc");
   if (q) params.set("q", q);
-  if (official) params.set("weights", "official");
+  if (official || !qualified || run) params.set("weights", official ? "official" : qualified ? "qualified" : "all");
   if (older) params.set("history", "1");
   if (run) params.set("run", run);
   return "?" + params;
@@ -141,10 +142,11 @@ export function boardView(board, state) {
   return {
     tiers: model ? tiers.filter((t) => t === tier || at(model, t)).map((t) => tab(sparks(t), size(model, t), model, t, t === tier)) : [],
     models: models.map((m) => tab(m, size(m), m, at(m, tier) ? tier : busiest(m), m === model)),
-    counts: here && { all: here.engines.length, official: here.official.filter((e) => !e.archived).length },
-    closest: official && here && !here.official.some((e) => !e.archived) ? toSection(here, here.published, { ...state, official: false, sort: "composite", reverse: false }).rows.map((r) => {
+    counts: Object.fromEntries(["qualified", "all", "official"].map((key) =>
+      [key, within(board.groups.flatMap((g) => g[key]), model, tier).filter((e) => !e.archived).length])),
+    closest: official && here && !here.official.some((e) => !e.archived) ? toSection(here, here.published, { ...state, qualified: false, official: false, sort: "composite", reverse: false }).rows.map((r) => {
       const ranked = here.engines.some((e) => e.id === r.engine.id);
-      return { ...r, ...(ranked ? {} : { place: "–", medal: "" }), state: { ...state, official: false, q: "", older: !ranked, run: r.engine.id } };
+      return { ...r, ...(ranked ? {} : { place: "–", medal: "" }), state: { ...state, qualified: false, official: false, q: "", older: !ranked, run: r.engine.id } };
     }) : [],
     older: { count: within(category.filter((e) => e.archived), model, tier).length, state: { ...state, older: !older, run: null } },
     sections: models.flatMap((m) => tiers.map((t) => ({ group: at(m, t), engines: within(within(found, model, tier), m, t) })))
@@ -215,7 +217,9 @@ export function badgeGroups({ engine: e, awards, warnings }) {
     neutral.push({ icon: featureIcon, label: missing ? "Missing features" : limited ? "Feature limits" : "Features unverified",
       about: limited ? summary : "Feature support has not been verified for this run." });
   }
-  const decode = decodeBadge(score);
+  if (e.qualification?.noReference && !score?.measured_decode) neutral.push({ icon: "decode", label: "Decode unverified",
+    about: "No shared answer key yet. The default applies the other quality checks." });
+  const decode = e.qualification?.noReference && !score?.measured_decode ? null : decodeBadge(score);
   if (decode) {
     const points = score.pillars.generation;
     const gaps = Object.entries(score.generation?.readiness ?? {}).flatMap(([width, load]) =>
