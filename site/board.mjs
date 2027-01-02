@@ -218,7 +218,7 @@ export function badgeGroups({ engine: e, awards, warnings }) {
       about: limited ? summary : "Feature support has not been verified for this run." });
   }
   if (e.qualification?.noReference && !score?.measured_decode) neutral.push({ icon: "decode", label: "Decode unverified",
-    about: "No shared answer key yet. The default applies the other quality checks." });
+    about: "No shared answer key yet. Qualified still requires the other quality checks." });
   const decode = e.qualification?.noReference && !score?.measured_decode ? null : decodeBadge(score);
   if (decode) {
     const points = score.pillars.generation;
