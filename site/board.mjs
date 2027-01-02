@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=20";
+import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=21";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -142,7 +142,7 @@ export function boardView(board, state) {
     tiers: model ? tiers.filter((t) => t === tier || at(model, t)).map((t) => tab(sparks(t), size(model, t), model, t, t === tier)) : [],
     models: models.map((m) => tab(m, size(m), m, at(m, tier) ? tier : busiest(m), m === model)),
     counts: here && { all: here.engines.length, official: here.official.filter((e) => !e.archived).length },
-    closest: official && here && !here.official.length ? toSection(here, here.published, { ...state, official: false, sort: "composite", reverse: false }).rows.map((r) => {
+    closest: official && here && !here.official.some((e) => !e.archived) ? toSection(here, here.published, { ...state, official: false, sort: "composite", reverse: false }).rows.map((r) => {
       const ranked = here.engines.some((e) => e.id === r.engine.id);
       return { ...r, ...(ranked ? {} : { place: "–", medal: "" }), state: { ...state, official: false, q: "", older: !ranked, run: r.engine.id } };
     }) : [],
