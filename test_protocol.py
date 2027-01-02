@@ -16,6 +16,186 @@ from field_guide import capture
 from needles import grade_answer, run_needles
 
 
+class AutomaticEvidenceTest(unittest.TestCase):
+    def test_profiles_replay_native_controls_and_media(self):
+        from leaderboard import capabilities as cap, feature_probes as probes
+        self.assertEqual(set(cap.PROFILES), set(probes.MODES))
+        for profile, settings in cap.PROFILES.items():
+            for feature in cap.EXTENDED.intersection(settings["requires"]):
+                with self.subTest(profile=profile, feature=feature):
+                    calls = []
+                    nonce = "6d" * 16
+                    for mode, query, expected, thinking in probes.challenges(
+                            feature, profile, "model", nonce, cap.image_url):
+                        msg = dict(content=expected, reasoning="trace" if thinking else "")
+                        response = dict(choices=[dict(message=msg, finish_reason="stop")],
+                                        usage=dict(prompt_tokens=100 if mode == "preserve" else 20))
+                        calls.append(dict(mode=mode, request=query, path=probes.PATH,
+                                          response=response, expected=expected))
+                    receipt = dict(version=2, profile=profile, nonce=nonce, checks={feature: calls})
+                    self.assertTrue(cap.replay(feature, receipt, "model", settings["context"]))
+                    self.assertFalse(cap.replay(feature, receipt, "other", settings["context"]))
+                    if profile.startswith("NemoChonk") and feature == "reasoning":
+                        off, echo = calls[-2:]
+                        off["response"]["choices"][0]["message"]["content"] = "156"
+                        ok, issues = probes.inspect(feature, receipt, "model", cap.image_url)
+                        self.assertTrue(ok)
+                        self.assertEqual(issues, ["off wrong final answer"])
+                        echo["response"]["choices"][0]["message"]["reasoning"] = "ignored switch"
+                        self.assertFalse(cap.replay(feature, receipt, "model", settings["context"]))
+                    if feature == "video":
+                        self.assertEqual(len(calls), 4)
+                        self.assertNotEqual(calls[0]["expected"], calls[2]["expected"])
+                    if feature == "audio":
+                        self.assertEqual([c["expected"] for c in calls], ["higher", "lower"])
+                    if profile.startswith("Qwen4") and feature == "reasoning":
+                        self.assertEqual([c["mode"] for c in calls], ["low", "high", "xhigh", "off",
+                                                                     "off-echo", "preserve", "discard"])
+                        calls[-2]["response"]["usage"]["prompt_tokens"] = 20
+                        self.assertFalse(cap.replay(feature, receipt, "model", settings["context"]))
+                    calls.pop()
+                    self.assertFalse(cap.replay(feature, receipt, "model", settings["context"]))
+
+    def test_failed_native_mode_preserved_and_no_self_certification(self):
+        from leaderboard import capabilities as cap, responses
+        from unittest.mock import patch
+
+        class Client:
+            def json(self, path, body):
+                if body.get("reasoning_effort") == "max":
+                    raise OSError("do not record the secret")
+                prompt = body["messages"][0]["content"]
+                if prompt.startswith("Reply only"):
+                    return dict(choices=[dict(message=dict(content=prompt.split()[-1]), finish_reason="stop")])
+                number = int(prompt.split()[1])
+                msg = dict(content=str(number * 13 + 17))
+                if "reasoning_effort" in body:
+                    msg["reasoning"] = "trace"
+                return dict(choices=[dict(message=msg, finish_reason="stop")])
+
+        profile = responses.NEMO
+        required = cap.PROFILES[profile]["requires"]
+        entry = dict(id="test-auto", model_family=profile, build_revision="a"*40,
+                     capabilities={k: "reported" if k == "reasoning" else "disabled" for k in required})
+        result = dict(model="test", appliance=dict(context_limit=1048576))
+        raw = json.dumps(result).encode()
+        r = cap.capture(Client(), "test", profile, raw, entry["build_revision"],
+                        set(required) - {"reasoning"}, extended=True)
+        calls = r["checks"]["reasoning"]
+        self.assertEqual([q["mode"] for q in calls], ["low", "high", "max", "off", "off-echo"])
+        self.assertEqual(calls[2]["error"], "OSError")
+        self.assertNotIn("secret", json.dumps(r))
+        self.assertIn("response", calls[3])
+        self.assertFalse(cap.replay("reasoning", r, "test", 1048576))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capabilities.json"
+            def assess():
+                path.write_text(json.dumps(r))
+                return cap.assess(path.parent, entry, result, raw, False, 0, True)
+            self.assertNotEqual(assess()["features"]["reasoning"], "verified")
+            key = cap.review_key(entry, cap.PROFILES[profile], r)
+            with patch.dict(cap.REVIEWS, {entry["id"]: key}):
+                self.assertNotEqual(assess()["features"]["reasoning"], "verified")
+                calls[3]["request"]["model"] = "altered"
+                with self.assertRaisesRegex(ValueError, "changed since review"):
+                    assess()
+            with self.assertRaisesRegex(ValueError, "record a probe"):
+                assess()
+
+    def test_automatic_media_capture_with_failures(self):
+        from leaderboard import capabilities as cap, responses
+        class Offline:
+            def json(self, path, body):
+                raise TimeoutError()
+        r = cap.capture(Offline(), "test", responses.MINICPM, b"{}", "a"*40,
+                        {"text", "chat", "tools", "vision", "context"}, extended=True)
+        self.assertEqual(set(r["checks"]), {"video", "audio", "reasoning"})
+        for feature, count in (("audio", 2), ("video", 4), ("reasoning", 3)):
+            self.assertEqual(len(r["checks"][feature]), count)
+            self.assertTrue(all(c["error"] == "TimeoutError" for c in r["checks"][feature]))
+            self.assertFalse(cap.replay(feature, r, "test", 262144))
+
+
+    def test_default_p6_lanes_and_banked_postflight(self):
+        import run
+        from leaderboard import readiness, responses, protocol6
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from test_answers import Endpoint
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            meta = dict(hardware="fixture", topology="tp1", model="demo", model_revision="test",
+                        quantisation="none", kv_cache_dtype="fp16", serving_engine="test",
+                        context_limit=1048576, competing_traffic="none")
+            (d / "meta").write_text(json.dumps(meta))
+            (d / "exec").write_text(json.dumps(dict.fromkeys(protocol6.FIELDS, "fixture")))
+            out = d / "capture"
+            args = ["run.py", "--model", "demo", "--base-url", "http://127.0.0.1:8000",
+                    "--metadata", str(d/"meta"), "--execution", str(d/"exec"), "--out", str(out),
+                    "--capabilities", responses.INK, "--build-revision", "a"*40]
+            for feature in run.capabilities.PROFILES[responses.INK]["requires"]:
+                args.extend(["--skip-feature", feature])
+            # No GPU, Docker or network. A failed lane must not suppress other attempts.
+            sys.path.insert(0, str(run.PERF))
+            self.addCleanup(sys.path.pop, 0)
+            import bench
+            failure = RuntimeError("fixture")
+            fake = SimpleNamespace(check_output=subprocess.check_output, CalledProcessError=subprocess.CalledProcessError,
+                                   run=lambda *a, **kw: self.fail("unexpected quality subprocess"))
+            with (patch.object(sys, "argv", args), patch.object(bench, "Client", return_value=Endpoint()),
+                  patch.object(run, "subprocess", fake), patch.object(fake, "run", side_effect=failure),
+                  patch.object(run.decode5, "measure", side_effect=failure),
+                  patch.object(bench, "run_prefill", side_effect=failure),
+                  patch.object(bench, "run_concurrency", side_effect=failure),
+                  patch.object(run, "capture", side_effect=failure),
+                  patch.object(run, "run_needles", side_effect=failure),
+                  patch.object(run, "measure_fidelity", side_effect=failure)):
+                self.assertEqual(run.main(), 1)
+            result = json.loads((out/"result.json").read_text())
+            self.assertEqual(result["requested"], ["decode", "prefill", "c4", "quality", "needles",
+                                                   "fidelity", "concurrency"])
+            self.assertEqual(set(result["errors"]), set(readiness.LANES))
+            report = json.loads((out/"readiness.json").read_text())
+            self.assertEqual(report["decode"]["1"]["agreement"], 1)
+            self.assertEqual(report["decode"]["4"]["agreement"], 1)
+            self.assertTrue(report["review_required"])
+            self.assertFalse((out/"entry.json").exists())
+            self.assertEqual(len(report["features"]), 6)
+            self.assertEqual(report["reference_gaps"], [])
+            for line in (out/"SHA256SUMS").read_text().splitlines():
+                digest, name = line.split("  ")
+                self.assertEqual(digest, hashlib.sha256((out/name).read_bytes()).hexdigest())
+
+
+    def test_postflight_separates_missing_keys_from_failed_checks(self):
+        from leaderboard import readiness, protocol6, capabilities
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            plan = json.loads((protocol6.ROOT / "protocol.json").read_text())
+            lanes = dict(quality={k: dict(passed=i < 10) for i, k in enumerate(plan["quality_tasks"])},
+                         needles=dict(depths={}, passed=18, total=18),
+                         decode={k: dict(gate=dict(passed=4, total=5)) for k in ("code", "prose", "structured")},
+                         fidelity=dict(supported=True, short=dict(mean_nll=2), long_32k=dict(mean_nll=2)))
+            result = dict(model="fixture", appliance=dict(context_limit=32768), lanes=lanes,
+                          protocol=plan, errors={})
+            raw = json.dumps(result).encode()
+            (d/"result.json").write_bytes(raw)
+            receipt = dict(profile="Muse-Glimmer-1.5-30B", build_revision="a"*40,
+                           checks={}, version=2, result_sha256=capabilities.digest(raw))
+            (d/"capabilities.json").write_text(json.dumps(receipt))
+            (d/"generation.json").write_text(json.dumps(dict(generation={})))
+            with patch.object(protocol6, "readiness", return_value={"4": dict(paired=8, expected=8, overlap=False)}):
+                report = readiness.report(d)
+            self.assertEqual(len(report["reference_gaps"]), 3)
+            self.assertTrue(any("10/12" in item for item in report["below_threshold"]))
+            self.assertTrue(any("12/15" in item for item in report["below_threshold"]))
+            self.assertIn("retrieval needs every depth", report["evidence_gaps"])
+            self.assertIn("4 client decode incomplete or missing overlap", report["evidence_gaps"])
+            self.assertFalse(any("prompt delta" in item for item in report["below_threshold"]))
+
+
 class ProtocolTest(unittest.TestCase):
     def test_capability_probes_require_bound_review(self):
         from unittest.mock import patch
@@ -813,6 +993,12 @@ class SparkIndexPreviewTest(unittest.TestCase):
                 self.assertIn("Ranked Protocol 6", (out/"CARD.md").read_text())
                 self.assertEqual(result["telemetry"]["scope"], "runner")
                 self.assertIn("generation.json", (out/"SHA256SUMS").read_text())
+                self.assertIn("readiness.json", (out/"SHA256SUMS").read_text())
+                report = json.loads((out / "readiness.json").read_text())
+                self.assertTrue(report["review_required"])
+                self.assertIn("concurrency lane failed or omitted", report["evidence_gaps"])
+                self.assertIn("reasoning skipped or unavailable", report["evidence_gaps"])
+                self.assertTrue(any("no shared decode key" in item for item in report["reference_gaps"]))
                 (out/"entry.json").write_text(json.dumps(dict(id="test", build_revision=revision)))
                 cli("-m", "leaderboard.protocol6", out, "--base-url", url,
                     "--model", "reference", "--revision", "reference-fixture")

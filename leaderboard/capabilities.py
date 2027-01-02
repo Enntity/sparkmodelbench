@@ -2,12 +2,22 @@
 """Capability evidence checks. Keep submission claims separate from reviewed receipts."""
 import base64
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import re
 import secrets
 import struct
 import zlib
+
+if __package__:
+    from . import feature_probes
+else:
+    import feature_probes
+
+EXTENDED = {"reasoning", "video", "audio"}
+PROBE_ERRORS = (OSError, http.client.HTTPException, KeyError, TypeError, ValueError,
+                IndexError, AttributeError, RuntimeError)
 
 HERE = Path(__file__).resolve().parent
 PROFILES = json.loads((HERE / "capability_profiles.json").read_text())
@@ -113,14 +123,28 @@ def probe(feature, model, nonce, context, send):
     return False
 
 
-def capture(client, model, profile, result_bytes, revision, skip):
+def capture(client, model, profile, result_bytes, revision, skip, *, extended=False):
     config = PROFILES[profile]
-    receipt = dict(version=1, profile=profile, result_sha256=digest(result_bytes),
+    receipt = dict(version=2 if extended else 1, profile=profile, result_sha256=digest(result_bytes),
                    build_revision=revision, nonce=secrets.token_hex(16), checks={})
     for feature in config["requires"]:
-        if feature in skip or feature in EXTERNAL:
+        if feature in skip or (feature in EXTERNAL and not extended):
             continue
         calls = receipt["checks"][feature] = []
+
+        if extended and feature in EXTENDED:
+            for mode, query, expected, _ in feature_probes.challenges(
+                    feature, profile, model, receipt["nonce"], image_url):
+                call = dict(mode=mode, path=feature_probes.PATH, request=query, expected=expected)
+                calls.append(call)
+                try:
+                    call["response"] = client.json(feature_probes.PATH, query)
+                except PROBE_ERRORS as exc:
+                    status = getattr(exc, "code", None)
+                    call["error"] = f"HTTP {status}" if type(status) is int else type(exc).__name__
+            ok, issues = feature_probes.inspect(feature, receipt, model, image_url)
+            print(feature, "captured" if ok else "needs review", *issues, flush=True)
+            continue
 
         def send(path, request):
             record = {"path": path, "request": request}
@@ -132,7 +156,7 @@ def capture(client, model, profile, result_bytes, revision, skip):
             return record["response"]
         try:
             ok = probe(feature, model, receipt["nonce"], config["context"], send)
-        except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+        except PROBE_ERRORS as exc:
             # No HTTP headers, credentials or endpoint details in the receipt.
             if calls:
                 calls[-1]["error"] = type(exc).__name__
@@ -142,6 +166,8 @@ def capture(client, model, profile, result_bytes, revision, skip):
 
 
 def replay(feature, receipt, model, context):
+    if receipt.get("version") == 2 and feature in EXTENDED:
+        return feature_probes.inspect(feature, receipt, model, image_url)[0]
     calls = iter(receipt["checks"].get(feature, []))
 
     def send(path, payload):
@@ -207,6 +233,9 @@ def attempted(feature, receipt, model, context):
     if "response" not in first and not first.get("error"):
         return False
 
+    if receipt.get("version") == 2 and feature in EXTENDED:
+        return bool(feature_probes.exchanges(feature, receipt, model, image_url))
+
     class FirstRequest(Exception):
         pass
 
@@ -250,7 +279,7 @@ def assess(folder, entry, result, raw, historical, gates, require_attempts=False
         revision = receipt.get("build_revision")
         if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-fA-F]{40}|sha256:[0-9a-fA-F]{64}", revision):
             raise ValueError("capability receipt requires exact build revision or digest")
-        if (receipt.get("version") != 1 or receipt.get("profile") != name
+        if (receipt.get("version") not in (1, 2) or receipt.get("profile") != name
                 or receipt.get("result_sha256") != digest(raw)
                 or (not historical and revision != entry["build_revision"])
                 or not isinstance(receipt.get("checks"), dict) or not set(receipt["checks"]) <= required
@@ -294,4 +323,7 @@ if __name__ == "__main__":
     for feature in profile["requires"]:
         ok = replay(feature, receipt, result["model"], profile["context"])
         print(feature, "passed probe" if ok else "needs evidence")
+        if receipt.get("version") == 2 and feature in EXTENDED:
+            for issue in feature_probes.inspect(feature, receipt, result["model"], image_url)[1]:
+                print(" ", issue)
     print(json.dumps({entry["id"]: review_key(entry, profile, receipt)}))

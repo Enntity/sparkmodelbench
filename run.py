@@ -11,7 +11,7 @@ import secrets
 import subprocess
 import sys
 
-from leaderboard import capabilities, decode5, protocol6, responses
+from leaderboard import capabilities, decode5, protocol6, responses, readiness
 from card import render
 from fidelity import measure_fidelity
 from field_guide import capture
@@ -54,8 +54,8 @@ def main():
     p.add_argument("--effort", choices=["low", "medium", "xhigh", "default"], default="low")
     p.add_argument("--portable", action="store_true", help="chat-only endpoint: skip exact prefill and use standard C4 chat fields")
     p.add_argument("--lanes", nargs="+", choices=["decode", "prefill", "c4", "quality", "needles", "fidelity", "concurrency"],
-                   default=["decode", "prefill", "c4", "quality", "needles", "fidelity"],
-                   help="concurrency (RigMark's 1/2/4/8-request sweep) runs only when named")
+                   default=None,
+                   help="Protocol 6 defaults to all seven lanes including concurrency")
     p.add_argument("--capabilities", choices=sorted(capabilities.PROFILES), metavar="PROFILE",
                    help="probe the named profile after the measured lanes, on the same server")
     p.add_argument("--build-revision", help="exact package commit or artifact digest for the evidence receipt")
@@ -66,7 +66,10 @@ def main():
     p.add_argument("--protocol", type=int, choices=(5, 6), default=6,
                    help="6 (default) is required for new measurements. Use 5 for historical reproduction only")
     p.add_argument("--execution", type=Path, help="Protocol 6 execution profile JSON")
+    p.add_argument("--model-display", help="exact leaderboard model display name for local NLL diagnostics")
     args = p.parse_args()
+    if args.lanes is None:
+        args.lanes = list(readiness.LANES if args.protocol == 6 else readiness.LANES[:-1])
     protocol = PLAN if args.protocol == 6 else json.loads((ROOT / "protocol5.json").read_text())
     if args.generation_only:
         if args.protocol != 6 or not args.supplement_result:
@@ -87,7 +90,9 @@ def main():
     elif not args.generation_only and (args.supplement_result or args.skip_feature or args.build_revision):
         p.error("specify --capabilities PROFILE")
     dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
-                                     "run.py", "leaderboard/protocol6.py", "leaderboard/responses.py", "protocol5.json", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
+                                     "run.py", "leaderboard/feature_probes.py", "leaderboard/readiness.py",
+                                     "leaderboard/policy.py", "leaderboard/nll_references.json",
+                                     "leaderboard/protocol6.py", "leaderboard/responses.py", "protocol5.json", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
                                      "fidelity.py", "needles.py", "fidelity_corpus.json"])
     if dirty:
         p.error("commit changes to measured workload files before starting a run")
@@ -136,7 +141,7 @@ def main():
         out.mkdir(parents=True, exist_ok=False)
         if args.capabilities:
             write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
-                  raw, args.build_revision, args.skip_feature))
+                  raw, args.build_revision, args.skip_feature, extended=True))
         if args.protocol == 6:
             write_generation(out, client, raw, args.build_revision, settings,
                              args.supplement_result.parent / "generation.json")
@@ -256,7 +261,11 @@ def main():
             write_generation(out, client, summary.read_bytes(), args.build_revision, settings)
     if args.capabilities:
         write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
-              summary.read_bytes(), args.build_revision, args.skip_feature))
+              summary.read_bytes(), args.build_revision, args.skip_feature, extended=args.protocol == 6))
+    if args.protocol == 6:
+        report = readiness.report(out, args.model_display)
+        write(out / "readiness.json", report)
+        readiness.show(report)
     (out / "CARD.md").write_text(render(result))
     files = sorted(f for f in out.rglob("*") if f.is_file())
     (out / "SHA256SUMS").write_text("".join(
