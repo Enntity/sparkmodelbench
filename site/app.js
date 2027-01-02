@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=20";
-import { COLUMNS, PREVIEW_PARTS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=22";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink as pickLink, written } from "./picks.mjs?v=21";
+import { COLUMNS, PREVIEW_PARTS, badgeGroups, boardView, decodeBadge, details, latest, opensBoard, readBoard, writeBoard as boardLink, scoreLink } from "./board.mjs?v=23";
 import { panel, report } from "./preview.mjs?v=2";
 import { drawWall } from "./wall.mjs?v=11";
 
@@ -273,10 +273,10 @@ function drawFeed(entries) {
     + (entries.length > shown ? '<button type="button" class="secondary" data-more>Show older results</button>' : "");
 }
 
-// A board nobody has run on official weights yet still answers: here is whose quant comes closest, and where it places overall.
-const drawClosest = (rows, tier) => `<p class="alert">${icon("alert")}No engine runs the official weights on ${sparks(tier)} yet.</p>${rows.length ? `
+// Show the closest current quants when no current release qualifies for Official weights.
+const drawClosest = (rows, tier) => `<p class="alert">${icon("alert")}No current release qualifies for Official weights on ${sparks(tier)}.</p>${rows.length ? `
     <h2>Closest: other quants, run as published</h2><ul class="feed">${rows.map((row) => drawEntry(row,
-    `<span class="where"><small>${row.place === "–" ? "Not ranked. This engine places with a higher-scoring run" : `#${row.place} of ${row.of} among all engines`}</small></span>`)).join("")}</ul>` : ""}`;
+    `<span class="where"><small>${row.place === "–" ? "Another release represents this engine family" : `#${row.place} of ${row.of} among all engines`}</small></span>`)).join("")}</ul>` : ""}`;
 
 function adjustment(e, newer) {
   const s = e.preview;

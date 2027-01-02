@@ -129,6 +129,7 @@ function toEngine(run) {
   const engine = {
     id: run.id, model: run.model_family, tier: Number(run.tp_tier.match(/^tp(\d+)/)[1]),
     full: run.engine_display, variant: run.model_display, archived: run.is_current_best === false,
+    isLatest: run.is_latest_release !== false,
     setup: [run.precision_short, device === "DGX Spark" ? "" : device, clock, run.engine_vendor === "Enntity" ? "Made by Enntity" : ""].filter(Boolean).join(" · "),
     support: support(run), base: run.base_engine || "", unavailable, source, receipts, card: https(run.card_url),
     reference: access === "reference" ? https(run.source_url) : null,
@@ -158,13 +159,14 @@ function nameEngines(engines) {
   for (const e of engines) e.name = options.map((f) => f(e)).find((name, i) => engines.filter((x) => options[i](x) === name).length === 1);
 }
 
-// Select within the eligible runs before selecting family representatives. Never mutate overall ranks.
+// Keep superseded releases visible in history without reviving them when
+// the current release no longer qualifies for a weights category.
 function categoryRuns(runs) {
   const seen = new Set();
   const rows = [...runs].sort((a, b) => b.exact - a.exact || b.date.localeCompare(a.date) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
     .map((e) => {
-      const key = e.familyKey, archived = seen.has(key);
-      seen.add(key);
+      const key = e.familyKey, archived = !e.isLatest || seen.has(key);
+      if (!archived) seen.add(key);
       return { ...e, archived, name: archived ? `${e.full} (archived)` : e.full };
     });
   nameEngines(rows.filter((e) => !e.archived));
@@ -327,7 +329,7 @@ function weightsFor(state, everyone, top, official, exact) {
   }
   if (top.weights.official) return { says, offer: "", action: "", next: null };
   const alt = exact[0];
-  if (!alt) return { says, offer: "No engine here runs the official weights yet.", action: "", next: null };
+  if (!alt) return { says, offer: "No current release here qualifies for Official weights.", action: "", next: null };
   return { says, offer: `Want the official weights? ${costOf(state.use, top, alt)} ${alt.support.summary}.`, action: `Run ${alt.name} instead`, next: change({ official: true, run: top.id }) };
 }
 
@@ -392,7 +394,7 @@ export function menu(kind, board, state) {
     const g = nearest(board, state.model, state.tier);
     return [
       option("Any weights", `Includes quants and modified builds. ${all(g)}`, !state.official, 0, { official: false }),
-      option("Official weights", `The model maker’s own release, unmodified. ${some(g) ? `${count(some(g), "engine")} tested` : "None here yet. Shows the closest quants"}`, state.official, 0, { official: true }),
+      option("Official weights", `The model maker’s own release, unmodified. ${some(g) ? `${count(some(g), "engine")} tested` : "No current entries. Shows the closest quants"}`, state.official, 0, { official: true }),
     ];
   }
   if (kind === "use") return Object.entries(USES).map(([use, u]) => option(u.label[0].toUpperCase() + u.label.slice(1), u.note, use === state.use, 0, { use }));

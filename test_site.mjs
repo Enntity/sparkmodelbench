@@ -222,7 +222,7 @@ test("clock policy and non-DGX hardware are visible on the row", () => {
 
 test("menus always land on a tested combination", () => {
   for (const { model, tier } of board.groups) for (const official of [false, true]) for (const kind of ["sparks", "model", "weights", "use", "left", ...(board.groups.find((g) => g.model === model && g.tier === tier).engines.length > 1 ? ["rival"] : [])]) {
-    if (official && !board.groups.find((g) => g.model === model && g.tier === tier).official.length) continue;
+    if (official && !board.groups.find((g) => g.model === model && g.tier === tier).official.some((e) => !e.archived)) continue;
     const options = menu(kind, board, { model, tier, use: "everything", official, run: null, left: null });
     assert.equal(options.filter((o) => o.current).length, 1);
     for (const o of options) assert.ok(view(board, o.state).top && (!view(board, o.state).emptyCategory || kind === "weights"), o.label);
@@ -236,7 +236,7 @@ test("the question asks which weights, and keeps the answer only where an engine
   assert.deepEqual([models["Inkling-2-Mini"].state.official, models["GLM-5.3-Flash"].state.official], [true, false]);
   assert.match(models["GLM-5.3-Flash"].note, /none on official weights/);
   assert.equal(models["Inkling-2-Mini"].note, `${view(board, models["Inkling-2-Mini"].state).rows.length} engines on official weights`);
-  assert.match(menu("weights", board, models["GLM-5.3-Flash"].state)[1].note, /None here yet/);
+  assert.match(menu("weights", board, models["GLM-5.3-Flash"].state)[1].note, /No current entries/);
 });
 
 test("facts cover both directions of better", () => {
@@ -312,7 +312,7 @@ test("a pick on official weights needs no second answer", () => {
 
 test("with no official weights the page says so and keeps the normal ranking", () => {
   const v = at(small(scored("A", 90, 100), scored("B", 80, 100)), { official: true });
-  assert.match(v.weights.offer, /No engine here runs the official weights yet/);
+  assert.match(v.weights.offer, /No current release here qualifies for Official weights/);
   assert.equal(v.weights.next, null);
   assert.equal(v.rows.length, 2);
 });
@@ -532,6 +532,7 @@ test("the Official weights category ranks only official weights, each table from
   const { sections, models, older } = table("?view=leaderboard&weights=official"), eligible = data.runs.filter((r) => r.badges.official);
   const packages = new Map();
   for (const r of eligible) {
+    if (!r.is_latest_release) continue;
     const key = JSON.stringify([r.engine_family, r.ranking_mode, r.model_family, r.tp_tier]), old = packages.get(key);
     if (!old || r.composite.total_exact > old.composite.total_exact ||
       (r.composite.total_exact === old.composite.total_exact && r.date + r.id > old.date + old.id)) packages.set(key, r);
@@ -687,6 +688,27 @@ test("Official weights independently chooses one eligible run across packages in
   assert.equal(details(b, b.byId.get("Stripped")).versions.length, 4);
   assert.equal(b.byId.get("Stock").archived, true);
   assert.equal(boardView(b, { ...all, official: true, older: true }).sections[0].rows[1].place, "–");
+  // Superseded older official-weights releases cannot outrank a newer release of the same package.
+  const newer = small(
+    scored("OldHigh", 92, 100, { ...exact, engine_family: "same", package: "org/strict", date: "2026-12-24", is_current_best: false, is_latest_release: false }),
+    scored("NewLow", 86, 100, { ...exact, engine_family: "same", package: "org/strict", date: "2026-12-30", is_current_best: true, is_latest_release: true }),
+  );
+  assert.deepEqual(boardView(newer, readBoard("?view=leaderboard&weights=official", newer)).sections[0].rows.map((r) => r.engine.id), ["NewLow"]);
+});
+
+test("a superseded release cannot return through a category or the picker", () => {
+  const pkg = { engine_family: "same", package: "org/engine" };
+  const previous = scored("Previous", 99, 110, { ...pkg, ...exact, is_current_best: false, is_latest_release: false });
+  const current = scored("Current", 78, 90, { ...pkg, is_latest_release: true });
+  const only = small(previous, current);
+  assert.equal(at(only, { official: true }).emptyCategory, true);
+  assert.equal(boardView(only, { ...all, official: true }).sections.length, 0);
+  const other = scored("Other", 70, 60, { ...exact, engine_family: "same", package: "org/other", is_current_best: false, is_latest_release: true });
+  const b = small(previous, current, other);
+  assert.equal(at(b, { official: true }).top.id, "Other");
+  const rows = boardView(b, { ...all, official: true, older: true }).sections[0].rows;
+  assert.deepEqual(Object.fromEntries(rows.map((r) => [r.engine.id, r.place])), { Other: 1, Previous: "–" });
+  assert.equal(rows.find((r) => r.engine.id === "Previous").medal, "");
 });
 
 import { panel } from "./site/preview.mjs";

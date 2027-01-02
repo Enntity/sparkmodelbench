@@ -7,8 +7,10 @@ from pathlib import Path
 import subprocess
 
 if __package__:
+    from .build import latest_package_peers
     from .sparkindex24 import adjusted
 else:
+    from build import latest_package_peers
     from sparkindex24 import adjusted
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,13 +18,17 @@ DATA = "site/data/leaderboard.json"
 
 
 def standings(runs, scores):
-    best = {}
+    groups = {}
     for run in runs:
         key = tuple(run[k] for k in ("model_family", "tp_tier", "engine_family", "ranking_mode"))
-        score = scores[run["id"]]
-        item = (score["total_exact"], run["date"], run["id"], score["total"])
-        if key not in best or item > best[key]:
-            best[key] = item
+        groups.setdefault(key, []).append(run)
+    best = {}
+    for key, peers in groups.items():
+        for run in latest_package_peers(peers):
+            score = scores[run["id"]]
+            item = (score["total_exact"], run["date"], run["id"], score["total"])
+            if key not in best or item > best[key]:
+                best[key] = item
     if {v[2] for v in best.values()} != {k for k, v in scores.items() if v["is_current_best"]}:
         raise ValueError("stored representative differs from reranked results")
     return {k: (v[2], v[3], 1 + sum(j[:2] == k[:2] and w[3] > v[3] for j, w in best.items()))
