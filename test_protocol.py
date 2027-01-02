@@ -182,12 +182,21 @@ class AutomaticEvidenceTest(unittest.TestCase):
                           protocol=plan, errors={})
             raw = json.dumps(result).encode()
             (d/"result.json").write_bytes(raw)
-            receipt = dict(profile="Muse-Glimmer-1.5-30B", build_revision="a"*40,
+            receipt = dict(profile="unbanked-fixture", build_revision="a"*40,
                            checks={}, version=2, result_sha256=capabilities.digest(raw))
             (d/"capabilities.json").write_text(json.dumps(receipt))
             (d/"generation.json").write_text(json.dumps(dict(generation={})))
             with patch.object(protocol6, "readiness", return_value={"4": dict(paired=8, expected=8, overlap=False)}):
-                report = readiness.report(d)
+                with patch.dict(capabilities.PROFILES, {
+                    "unbanked-fixture": capabilities.PROFILES["Muse-Glimmer-1.5-30B"]
+                }):
+                    report = readiness.report(d)
+                receipt["profile"] = "Muse-Glimmer-1.5-30B"
+                (d/"capabilities.json").write_text(json.dumps(receipt))
+                banked = readiness.report(d)
+            self.assertEqual(banked["reference_gaps"], [])
+            self.assertEqual(sum("prompt delta" in item for item in banked["below_threshold"]), 2)
+            self.assertTrue(any("answers-v3" in item for item in banked["evidence_gaps"]))
             self.assertEqual(len(report["reference_gaps"]), 3)
             self.assertTrue(any("10/12" in item for item in report["below_threshold"]))
             self.assertTrue(any("12/15" in item for item in report["below_threshold"]))
@@ -1458,8 +1467,11 @@ class PrecisionPolicyTest(unittest.TestCase):
             dest = folder / 'references' / (slug + '.json')
             buckets = manifest['models'][model]
             manifest['models'] = {model: buckets}
-            pins = manifest['independent_runs']
             starts = list(buckets['short']['runs'])
+            # The fixture copies only this model's receipts.
+            pins = manifest['independent_runs'] = {
+                name: manifest['independent_runs'][name] for name in starts
+            }
             for name in starts:
                 file = name + '.json'
                 (folder / 'references' / file).write_bytes((root / 'references' / file).read_bytes())

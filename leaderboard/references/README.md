@@ -4,6 +4,37 @@ Each linked JSON contains the upstream file manifest, launch command, immutable 
 
 See [Protocol 6](../../docs/protocol6.md#shared-answer-references) for reproduction and the one-command supplement. The active comparison uses answers-v3. Changes to the prompts or checkpoint require a new version and fresh comparisons. The test covers eight public, constrained tasks. Scores are specific to the model and workload. A result at one client says nothing about four-client behavior.
 
+## Muse Glimmer 1.5 30B
+
+[Answer evidence](Muse-Glimmer-1.5-30B-answers-v3.json) · [Meta BF16 weights](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/tree/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa) · [Prompt pass 1](muse-glimmer-15-30b-bf16-nll-1.json) · [Pass 2](muse-glimmer-15-30b-bf16-nll-2.json) · [Pass 3](muse-glimmer-15-30b-bf16-nll-3.json)
+
+The text reference uses Meta’s full BF16 checkpoint, BF16 KV and low reasoning effort on one GB10. It uses the original template with no assistant model. The two NVFP4 startup attempts with vLLM 0.33.0rc1.dev806 and 0.36.0 stopped before serving because the loader expected full-width embeddings. Neither contributed evidence. The BF16 trace retains final answer bytes only. Meta’s tokenizer assigns 200008 to the end of a turn and 200001 to the end of text.
+
+## MiniCPM5 15B A2.5B
+
+[Answer evidence](MiniCPM5-15B-A2.5B-answers-v3.json) · [OpenBMB BF16 weights](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B/tree/060a32668a2363f99451509bac436c103e7c5268) · [Prompt pass 1](minicpm5-15b-bf16-nll-1.json) · [Pass 2](minicpm5-15b-bf16-nll-2.json) · [Pass 3](minicpm5-15b-bf16-nll-3.json)
+
+This is the 15B MoE text model, separate from MiniCPM-o 5.5. The reference uses the original BF16 weights and KV, with thinking on and no drafter. The first pilot with a Qwen parser exposed two template newlines in the final channel and the long lookup returned `06FBEA` instead of `6C5404`. Disabling thinking missed three other tasks. The long lookup now uses the stack task’s explicit key and value labels, with the same 768 values and the same independent answer. A diagnostic lookup succeeded before the three new starts.
+
+The reference client receives the raw output and splits it only at the [template’s](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B/blob/060a32668a2363f99451509bac436c103e7c5268/chat_template.jinja) single `</think>` followed by two line feeds. Challenger servers should expose the final answer in the content channel. The grader does not trim candidate answers.
+
+## Reproduce the Glimmer and MiniCPM5 prompt measurements
+
+For each model the prompt receipts and the answer bank share three launch IDs. Each model produced 24 exact answers with normal stops on vLLM 0.36.0. Each ID is the SHA-256 of one full container ID without its newline. Start the pinned vLLM image on one GB10 with the listed arguments and read-only weights at the path in the command. Verify each LFS file’s SHA-256 and the Git blob ID of each smaller file against the bank. Run the following from the benchmark checkout for each fresh server before [collecting its eight answers](../../docs/protocol6.md#shared-answer-references). Use a different output path per start.
+
+```sh
+python3 - <<'PYTHON' > prompt-pass-1.json
+import json
+from fidelity import measure_fidelity
+summary, raw = measure_fidelity("http://127.0.0.1:18888", "baseline", None,
+                                "fidelity_corpus.json", 40960, False, {})
+assert summary["supported"] and "mean_nll" in summary["long_32k"]
+print(json.dumps(raw, indent=2, allow_nan=False))
+PYTHON
+```
+
+The server uses its publisher’s generation configuration with the harness’s greedy requests. The first start records token probabilities for the visible answers. Both later starts use ordinary calls. For Glimmer all three passes produced the same summed negative log likelihood on each of 46 short chunks and one long chunk. The board uses the median after rounding each pass to four decimals. These launches supply no speed measurements or candidate decode credit.
+
 ## DeepSeek-V4.1-Flash-1214
 
 [Reference and all three passes](DeepSeek-V4.1-Flash-1214-answers-v3.json) · [DeepSeek's pinned checkpoint](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) · [GB10 capture and replay](ds41f1214/README.md).
