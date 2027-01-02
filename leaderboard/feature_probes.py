@@ -98,6 +98,10 @@ def challenges(feature, profile, model, nonce, image_url):
             else:
                 controls = {} if mode == "default" else dict(reasoning_effort=mode)
             yield mode, request(prompt, history, **controls), str(value * 13 + 17), expected
+            if mode == "off":
+                # Always collect both. A wrong calculation alone cannot identify an ignored toggle.
+                code = nonce[16:24]
+                yield "off-echo", request("Reply only with the code " + code, **controls), code, False
     elif feature == "video":
         colors = ["red", "green", "blue"]
         offset = int(nonce[:2], 16) % 3
@@ -127,11 +131,11 @@ def check(response, expected, thinking):
         usage = response.get("usage") or {}
         tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
         trace = bool(msg.get("reasoning_content") or msg.get("reasoning") or tokens)
-        if choice["finish_reason"] != "stop" or text != expected:
-            return "check final answer"
+        if choice["finish_reason"] != "stop" or not text or "<think" in text or "</think>" in text:
+            return "missing or incomplete final answer"
         if thinking is not None and trace != thinking:
             return "check reasoning control"
-        return "ok"
+        return "ok" if text == expected else "wrong final answer"
     except (AttributeError, TypeError, KeyError, IndexError):
         return "missing response"
 
@@ -173,4 +177,8 @@ def inspect(feature, receipt, model, image_url):
     if feature == "video":
         return any(all(checks[f"{fmt}-{order}"] == "ok" for order in ("forward", "reverse"))
                    for fmt in ("gif", "frames")), issues
+    # Keep the mismatch visible. Only an intact off-mode exchange with no reasoning
+    # and an independently correct echo can distinguish it from a failed control.
+    if checks.get("off") == "wrong final answer" and checks.get("off-echo") == "ok":
+        return len(issues) == 1, issues
     return not issues, issues

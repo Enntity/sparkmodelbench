@@ -33,6 +33,7 @@ def report(folder, display=None):
         except (ValueError, KeyError, IndexError, TypeError, OSError):
             missing.append("check C4 event receipts")
     summary["features"] = {}
+    summary["review_notes"] = []
     for feature in profile["requires"]:
         if not receipt["checks"].get(feature):
             summary["features"][feature] = "skipped"
@@ -42,6 +43,9 @@ def report(folder, display=None):
             missing.append(f"{feature} needs review or supplemental evidence")
         else:
             summary["features"][feature] = "probe passed"
+            if receipt["version"] == 2 and feature in capabilities.EXTENDED:
+                _, notes = capabilities.feature_probes.inspect(feature, receipt, result["model"], capabilities.image_url)
+                summary["review_notes"].extend(f"{feature} {note}" for note in notes)
     if not context:
         references.append("native context unknown")
     elif (result["appliance"].get("context_limit") or 0) < context:
@@ -116,7 +120,7 @@ def show(summary):
         if row.get("agreement") is not None:
             print(f"  {load} client decode agreement · {row['agreement']:.2%}")
     for key, label in (("evidence_gaps", "Check before shutdown"), ("below_threshold", "Measured limitation"),
-                       ("reference_gaps", "Reference pending")):
+                       ("reference_gaps", "Reference pending"), ("review_notes", "Inspect exchanges")):
         for issue in summary[key]:
             print(f"  {label} · {issue}")
     print("Keep every attempt. Disclose limits. Missing references alone need no rerun.")

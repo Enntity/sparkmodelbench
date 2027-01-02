@@ -35,6 +35,14 @@ class AutomaticEvidenceTest(unittest.TestCase):
                     receipt = dict(version=2, profile=profile, nonce=nonce, checks={feature: calls})
                     self.assertTrue(cap.replay(feature, receipt, "model", settings["context"]))
                     self.assertFalse(cap.replay(feature, receipt, "other", settings["context"]))
+                    if profile.startswith("NemoChonk") and feature == "reasoning":
+                        off, echo = calls[-2:]
+                        off["response"]["choices"][0]["message"]["content"] = "156"
+                        ok, issues = probes.inspect(feature, receipt, "model", cap.image_url)
+                        self.assertTrue(ok)
+                        self.assertEqual(issues, ["off wrong final answer"])
+                        echo["response"]["choices"][0]["message"]["reasoning"] = "ignored switch"
+                        self.assertFalse(cap.replay(feature, receipt, "model", settings["context"]))
                     if feature == "video":
                         self.assertEqual(len(calls), 4)
                         self.assertNotEqual(calls[0]["expected"], calls[2]["expected"])
@@ -42,7 +50,7 @@ class AutomaticEvidenceTest(unittest.TestCase):
                         self.assertEqual([c["expected"] for c in calls], ["higher", "lower"])
                     if profile.startswith("Qwen4") and feature == "reasoning":
                         self.assertEqual([c["mode"] for c in calls], ["low", "high", "xhigh", "off",
-                                                                     "preserve", "discard"])
+                                                                     "off-echo", "preserve", "discard"])
                         calls[-2]["response"]["usage"]["prompt_tokens"] = 20
                         self.assertFalse(cap.replay(feature, receipt, "model", settings["context"]))
                     calls.pop()
@@ -56,7 +64,10 @@ class AutomaticEvidenceTest(unittest.TestCase):
             def json(self, path, body):
                 if body.get("reasoning_effort") == "max":
                     raise OSError("do not record the secret")
-                number = int(body["messages"][0]["content"].split()[1])
+                prompt = body["messages"][0]["content"]
+                if prompt.startswith("Reply only"):
+                    return dict(choices=[dict(message=dict(content=prompt.split()[-1]), finish_reason="stop")])
+                number = int(prompt.split()[1])
                 msg = dict(content=str(number * 13 + 17))
                 if "reasoning_effort" in body:
                     msg["reasoning"] = "trace"
@@ -71,7 +82,7 @@ class AutomaticEvidenceTest(unittest.TestCase):
         r = cap.capture(Client(), "test", profile, raw, entry["build_revision"],
                         set(required) - {"reasoning"}, extended=True)
         calls = r["checks"]["reasoning"]
-        self.assertEqual([q["mode"] for q in calls], ["low", "high", "max", "off"])
+        self.assertEqual([q["mode"] for q in calls], ["low", "high", "max", "off", "off-echo"])
         self.assertEqual(calls[2]["error"], "OSError")
         self.assertNotIn("secret", json.dumps(r))
         self.assertIn("response", calls[3])
@@ -99,7 +110,7 @@ class AutomaticEvidenceTest(unittest.TestCase):
         r = cap.capture(Offline(), "test", responses.MINICPM, b"{}", "a"*40,
                         {"text", "chat", "tools", "vision", "context"}, extended=True)
         self.assertEqual(set(r["checks"]), {"video", "audio", "reasoning"})
-        for feature, count in (("audio", 2), ("video", 4), ("reasoning", 2)):
+        for feature, count in (("audio", 2), ("video", 4), ("reasoning", 3)):
             self.assertEqual(len(r["checks"][feature]), count)
             self.assertTrue(all(c["error"] == "TimeoutError" for c in r["checks"][feature]))
             self.assertFalse(cap.replay(feature, r, "test", 262144))
