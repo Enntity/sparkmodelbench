@@ -2,6 +2,7 @@
 """Profile-specific Protocol 6 challenges. Replay reconstructs inputs without a server."""
 import base64
 import io
+import json
 import math
 import struct
 import wave
@@ -135,20 +136,35 @@ def check(response, expected, thinking):
         return "missing response"
 
 
-def inspect(feature, receipt, model, image_url):
-    checks = {}
+def exchanges(feature, receipt, model, image_url):
+    """Return only a complete, matching attempt sequence, including failed requests."""
+    if receipt.get("profile") not in MODES:
+        return []
+    rows = []
     calls = receipt["checks"].get(feature, [])
     cases = list(challenges(feature, receipt["profile"], model, receipt["nonce"], image_url))
     if not cases or not isinstance(calls, list) or len(calls) != len(cases):
-        return False, ["missing or extra exchanges"]
+        return []
     for call, (name, query, answer, thinking) in zip(calls, cases):
-        if (not isinstance(call, dict) or call.get("path") != PATH or call.get("request") != query
-                or call.get("mode") != name or call.get("expected") != answer):
-            return False, [f"{name} request mismatch"]
-        checks[name] = (call.get("error") or check(call.get("response"), answer, thinking))
+        if (not isinstance(call, dict) or call.get("path") != PATH
+                or json.dumps(call.get("request"), sort_keys=True) != json.dumps(query, sort_keys=True)
+                or call.get("mode") != name or call.get("expected") != answer
+                or not (isinstance(call.get("response"), dict) or
+                        (isinstance(call.get("error"), str) and call["error"]))):
+            return []
+        rows.append((name, call, answer, thinking))
+    return rows
+
+
+def inspect(feature, receipt, model, image_url):
+    rows = exchanges(feature, receipt, model, image_url)
+    if not rows:
+        return False, ["missing, extra or mismatched exchanges"]
+    checks = {name: ("request failed" if "error" in call else check(call["response"], answer, thinking))
+              for name, call, answer, thinking in rows}
     if "preserve" in checks:
         usage = {c["mode"]: ((c.get("response") or {}).get("usage") or {}).get("prompt_tokens")
-                 for c in calls if isinstance(c.get("response"), dict)
+                 for _, c, _, _ in rows if isinstance(c.get("response"), dict)
                  and isinstance(c["response"].get("usage", {}), dict)}
         if not (type(usage.get("preserve")) is int and type(usage.get("discard")) is int
                 and usage["preserve"] > usage["discard"]):

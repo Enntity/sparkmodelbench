@@ -12,12 +12,26 @@ Start with the [standard prerequisites](../README.md#run), a clean commit and pi
 python3 run.py --protocol 6 --execution execution.json \
   --base-url "$CANDIDATE_URL" --model "$MODEL" --metadata appliance.json \
   --capabilities "$PROFILE" --build-revision "$REVISION" \
-  --lanes decode prefill c4 quality needles fidelity concurrency --out runs/candidate
+  --out runs/candidate
 ```
 
 Use a fresh trial. Pass the same fresh `--trial` to matched contenders. Keep the checkpoint, template, scheduler, flags, devices and endpoint fixed. Select the same controls for matched runs. The original Protocol 5 workloads run before generation checks. Supply a dedicated trusted endpoint and only its own OPENAI_API_KEY. Inspect all published text and metadata for sensitive material.
 
 Protocol 6 records execution and scoped observations in result.json, plus generation.json with the exact result digest, tested revision, prompt identifiers, response text, finish reasons, usage, request timestamps, token traces when available and errors. Local nvidia-smi sampling every two seconds is best effort. A loopback URL can be forwarded and multiple nodes may serve a request. The runner's device list, driver and clock readings cannot establish cluster identity. Remote endpoints and missing telemetry cost zero. Preserve all C4 event files. The builder checks Protocol 6 timings against those events and exposes first-event and first-visible timestamps from round start alongside inter-event gaps. An ordinary first token can include reasoning.
+
+## Before shutdown
+
+Without `--lanes`, Protocol 6 runs decode, prefill, staggered C4, quality, retrieval, prompt fidelity and concurrency. An explicit list still selects lanes for diagnostics. The runner then collects generation and capability evidence on the same server. These extra requests are outside the speed measurements. The native context request can take several minutes.
+
+Check the terminal summary and keep `readiness.json` with the checksummed bundle. It distinguishes missing or inconclusive captures, measured shortfalls and missing references. For a named variant, pass `--model-display` with the exact name you will put in `entry.json` so prompt diagnostics use the right baseline. The board always chooses its own reference from the submitted display name. Inspect any warnings while the server is up. Keep every attempt and document restrictions. Never replace a failed capture with a better one. A missing reference is work for the maintainers.
+
+The [profile-specific checks](../leaderboard/feature_probes.py) in version 2 of `capabilities.json` include the following evidence where applicable.
+
+- Reasoning controls use the same arithmetic question across modes, including thinking off, max or xhigh, numeric controls and native toggles. Qwen history checks vary `preserve_thinking` on the same synthetic prior turn. Compare the prompt token counts. A model may answer a simple question directly even with reasoning enabled. A reviewer must assess actual behavior, including ignored settings and inconclusive outputs.
+- Video uses the same three colors in opposite orders. The runner tries frame lists and animated GIFs. Both directions must work on one transport for a positive local check. Audio uses two inline WAV clips with reversed pitch order. All fixtures are embedded. Neither a successful HTTP request nor an image probe alone establishes modality support.
+- Text, multi-turn chat, tool calls and their results, native context, vision and applicable structured output remain in the same receipt. If an endpoint requires a different interface, preserve the failed exchanges and provide the [same-build supplement](../SUBMISSIONS.md#collect-evidence-for-full-features). Do not restart with different settings.
+
+The report is advisory. Only the underlying evidence, trusted reference files and maintainer reviews can affect the board. Include the exact public recipe, template, tokenizer and launch settings. The runner cannot certify provenance, hidden serving behavior or hardware identity. A feature limitation can still be submitted to All engines. Neither this report nor a low score requests a rerun.
 
 ## Shared answer references
 

@@ -157,6 +157,34 @@ class AutomaticEvidenceTest(unittest.TestCase):
                 self.assertEqual(digest, hashlib.sha256((out/name).read_bytes()).hexdigest())
 
 
+    def test_postflight_separates_missing_keys_from_failed_checks(self):
+        from leaderboard import readiness, protocol6, capabilities
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            plan = json.loads((protocol6.ROOT / "protocol.json").read_text())
+            lanes = dict(quality={k: dict(passed=i < 10) for i, k in enumerate(plan["quality_tasks"])},
+                         needles=dict(depths={}, passed=18, total=18),
+                         decode={k: dict(gate=dict(passed=4, total=5)) for k in ("code", "prose", "structured")},
+                         fidelity=dict(supported=True, short=dict(mean_nll=2), long_32k=dict(mean_nll=2)))
+            result = dict(model="fixture", appliance=dict(context_limit=32768), lanes=lanes,
+                          protocol=plan, errors={})
+            raw = json.dumps(result).encode()
+            (d/"result.json").write_bytes(raw)
+            receipt = dict(profile="Muse-Glimmer-1.5-30B", build_revision="a"*40,
+                           checks={}, version=2, result_sha256=capabilities.digest(raw))
+            (d/"capabilities.json").write_text(json.dumps(receipt))
+            (d/"generation.json").write_text(json.dumps(dict(generation={})))
+            with patch.object(protocol6, "readiness", return_value={"4": dict(paired=8, expected=8, overlap=False)}):
+                report = readiness.report(d)
+            self.assertEqual(len(report["reference_gaps"]), 3)
+            self.assertTrue(any("10/12" in item for item in report["below_threshold"]))
+            self.assertTrue(any("12/15" in item for item in report["below_threshold"]))
+            self.assertIn("retrieval needs every depth", report["evidence_gaps"])
+            self.assertIn("4 client decode incomplete or missing overlap", report["evidence_gaps"])
+            self.assertFalse(any("prompt delta" in item for item in report["below_threshold"]))
+
+
 class ProtocolTest(unittest.TestCase):
     def test_capability_probes_require_bound_review(self):
         from unittest.mock import patch

@@ -234,12 +234,7 @@ def attempted(feature, receipt, model, context):
         return False
 
     if receipt.get("version") == 2 and feature in EXTENDED:
-        cases = list(feature_probes.challenges(feature, receipt["profile"], model, receipt["nonce"], image_url))
-        return bool(cases) and len(cases) == len(calls) and all(
-            isinstance(call, dict) and call.get("request") == query and call.get("path") == feature_probes.PATH
-            and call.get("mode") == mode and call.get("expected") == expected
-            and ("response" in call or call.get("error"))
-            for call, (mode, query, expected, _) in zip(calls, cases))
+        return bool(feature_probes.exchanges(feature, receipt, model, image_url))
 
     class FirstRequest(Exception):
         pass
