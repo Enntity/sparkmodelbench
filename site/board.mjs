@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=22";
+import { OFFICIAL, category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=23";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -69,7 +69,7 @@ export function readBoard(search, board) {
     sort, reverse: get("dir") === (lowFirst(sort) ? "desc" : "asc"),
     q: get("q", "search") || named.q || get("hardware") || (Object.hasOwn(OLD_FILTERS, filter) ? OLD_FILTERS[filter] : ""),
     official: OFFICIAL.includes(filter),
-    ...((filter === "qualified" || (!run && !OFFICIAL.includes(filter) && filter !== "all" && !Object.hasOwn(OLD_FILTERS, filter))) && { qualified: true }),
+    ...(filter === "qualified" && { qualified: true }),
     older: Boolean(run?.archived || (model && named.q)) || ["1", "true", "all"].includes(get("history")), run: run?.id || null,
   };
 }
@@ -83,7 +83,7 @@ export function writeBoard({ model, tier, sort, reverse, q, official, qualified,
   if (sort !== "composite" || reverse) params.set("sort", sort);
   if (reverse) params.set("dir", lowFirst(sort) ? "desc" : "asc");
   if (q) params.set("q", q);
-  if (official || !qualified || run) params.set("weights", official ? "official" : qualified ? "qualified" : "all");
+  params.set("weights", official ? "official" : qualified ? "qualified" : "all");
   if (older) params.set("history", "1");
   if (run) params.set("run", run);
   return "?" + params;

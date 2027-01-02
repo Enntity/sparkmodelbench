@@ -39,14 +39,14 @@ Follow the [capture and review guide](docs/protocol6.md). Keep the existing rank
 
 ## Default ranking
 
-**Qualified** is the default for the leaderboard and picker on both scoring versions. Each run needs all of the following.
+The leaderboard and picker open on **All engines** with **SparkIndex 2.3**. On either scoring version, select **Qualified** to restrict results to runs that meet all of the following requirements.
 
 - Reviewed **Full features** for the tested build and model, including applicable controls and modalities.
 - At least 90% each on agent tasks, retrieval across all required depths and completion checks across code, prose and structured output combined.
 - Verified short and 32K prompt measurements, both at most +0.015 nats/token above their references.
 - For models with a [shared answer key](leaderboard/responses.py), reviewed answers-v3 agreement of at least 90% separately at one and four clients. A missing comparison fails this requirement. Until a key exists, the other requirements apply and the board flags missing decode verification.
 
-These checks select the entries that compete for places and awards. Scores and their comparison sets stay fixed when switching categories. **All engines** retains every admitted release and its history. **Official weights** keeps its independent strict precision and provenance requirements. A missing feature check or a low result can exclude a run from Qualified without invalidating the measurement. [Add evidence](docs/protocol6.md#add-decode-fidelity-to-an-existing-run) for the original build without resetting its measurement date.
+These checks determine eligibility for places and awards in **Qualified**. Scores and their comparison sets stay fixed when switching categories. **All engines** retains every admitted release and its history. **Official weights** keeps its independent strict precision and provenance requirements. A missing feature check or a low result can exclude a run from Qualified without invalidating the measurement. [Add evidence](docs/protocol6.md#add-decode-fidelity-to-an-existing-run) for the original build without resetting its measurement date.
 
 ## Engine families and ranking
 
