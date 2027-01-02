@@ -1,0 +1,3393 @@
+diff --git a/card.py b/card.py
+index ebff360..a8793ba 100644
+--- a/card.py
++++ b/card.py
+@@ -1,36 +1,28 @@
+ #!/usr/bin/env python3
+ # SPDX-License-Identifier: AGPL-3.0-only
+-"""Render a SparkModelBench result without querying the endpoint."""
++"""Render a SparkModelBench result grouped by capability without querying the endpoint."""
+ import argparse
+ import json
+ from pathlib import Path
+ from statistics import median
+ 
++from lanes import GROUPS
++
+ 
+ def number(value):
+     return "—" if value is None else f"{value:,.2f}"
+ 
+ 
+-def render(result):
++def pct(value):
++    return "—" if value is None else f"{value * 100:.1f}%"
++
++
++def _render_lane(lane, result):
+     lanes = result["lanes"]
+-    meta = result["appliance"]
+-    lines = [f"# {result['model']} · SparkModelBench", "",
+-             f"{meta['hardware']} · {meta['serving_engine']}", "",
+-             "Serving measurements and quality tasks by **Alex Ellis, OpenFaaS Ltd**. "
+-             "[RigMark](https://github.com/alexellis/rigmark) · "
+-             "[RigMark Quality](https://github.com/alexellis/rigmark-quality). "
+-             "Enntity adds staggered C4, prompt NLL, and 2-hop long-context needles.", "",
+-             f"Comparison `{result['comparison_id']}` · suite `{result['suite'][:12]}`", ""]
+-    if "quality" in lanes:
+-        lines.extend(["## RigMark Quality · task completion", "", "| Task | Checks passed | Finished | Seconds | Output tokens |",
+-                      "|---|---|---|---:|---:|"])
+-        for task, row in lanes["quality"].items():
+-            lines.append(f"| {task} | {row['passed']} | {row['finished']} | {number(row['wall_s'])} | "
+-                         f"{row['tokens'] if row['tokens'] is not None else '—'} |")
+-        lines.append("")
+-    if "fidelity" in lanes:
++    lines = []
++    if lane == "fidelity":
+         fid = lanes["fidelity"]
+-        lines.extend(["## Enntity · prompt NLL", "",
++        lines.extend(["### Enntity · prompt NLL", "",
+                       "Compare matching buckets and tokenizers. Lower NLL means higher geometric mean "
+                       "probability on these tokens. Prompt logprobs cannot establish decode parity.", ""])
+         if not fid.get("supported"):
+@@ -52,31 +44,108 @@ def render(result):
+                     lines.append(f"| {label} | {row.get('scored_tokens', 0):,} | {nll_s} | "
+                                  f"{number(row.get('ppl'))} | {row.get('non_finite', 0)} | {number(row.get('wall_s'))} |")
+             lines.append("")
+-    if "needles" in lanes:
+-        ndl = lanes["needles"]
+-        lines.extend(["## Enntity · long-context 2-hop needles", "",
+-                      f"Overall: **{ndl.get('passed', 0)}/{ndl.get('total', 0)}** "
+-                      f"({number((ndl.get('pass_rate') or 0) * 100)}%) in {number(ndl.get('wall_s'))} s.", "",
+-                      "| Target depth | Median prompt tokens | Passed | Seconds |",
+-                      "|---:|---:|---:|---:|"])
+-        for depth, row in (ndl.get("depths") or {}).items():
+-            if "skip" in row:
+-                lines.append(f"| {depth} | — | skipped ({row['skip']}) | — |")
+-            else:
+-                pt = f"{row['prompt_tokens_median']:,}" if row.get("prompt_tokens_median") is not None else "—"
+-                lines.append(f"| {depth} | {pt} | {row['passed']}/{row['total']} | {number(row.get('wall_s'))} |")
++    elif lane == "determinism":
++        det = lanes["determinism"]
++        bat_total = det.get("batch_invariant_total") or det.get("prompts")
++        long_str = (
++            f" (incl. long cold-prefill: **{det.get('long_batch_invariant_passed')}/{det.get('long_batch_invariant_total')}**)"
++            if det.get("long_batch_invariant_total") else ""
++        )
++        partial_str = (
++            f" (incl. partial-prefix + uncached tail: **{det.get('partial_prefix_invariant_passed')}/{det.get('partial_prefix_invariant_total')}**)"
++            if det.get("partial_prefix_invariant_total") else ""
++        )
++        prefix_str = (
++            f" · Cold-vs-cached prefix invariant: **{det.get('prefix_invariant_passed')}/{det.get('prefix_invariant_total')}**{partial_str}"
++            if det.get("prefix_invariant_total") else ""
++        )
++        lines.extend(["### Batch-invariance & temp=0 determinism", "",
++                      f"Batch size: **{det.get('batch_size')}** · Solo repeat exact: **{det.get('repeat_exact_passed')}/{det.get('prompts')}** "
++                      f"· Busy-batch invariant: **{det.get('batch_invariant_passed')}/{bat_total}**{long_str}"
++                      f"{prefix_str} · Pass: **{det.get('batch_invariant')}**.", ""])
++    elif lane == "sampling":
++        smp = lanes["sampling"]
++        lines.extend(["### Stock sampling (temp=1.0, top_p=1.0)", "",
++                      f"Temp=0 honored: **{smp.get('temp0_honored')}** · Sampled diverse: **{smp.get('sampled_diverse')}** "
++                      f"· Single-stream decode: **{number(smp.get('decode_tokens_s'))} tok/s** "
++                      f"· ITL p99: **{number(smp.get('itl_p99_ms'))} ms**.", ""])
++        if smp.get("concurrency"):
++            lines.extend(["| Sampled concurrency | Aggregate tok/s | ITL p99 (ms) | Fairness |", "|---:|---:|---:|---:|"])
++            for lvl, row in smp["concurrency"].items():
++                lines.append(f"| {lvl} | {number(row.get('aggregate_tokens_s'))} | "
++                             f"{number(row.get('itl_p99_ms'))} | {number(row.get('fairness'))} |")
++            lines.append("")
++    elif lane == "quality":
++        lines.extend(["### RigMark Quality · task completion", "", "| Task | Checks passed | Finished | Seconds | Output tokens |",
++                      "|---|---|---|---:|---:|"])
++        for task, row in lanes["quality"].items():
++            lines.append(f"| {task} | {row['passed']} | {row['finished']} | {number(row['wall_s'])} | "
++                         f"{row['tokens'] if row['tokens'] is not None else '—'} |")
++        lines.append("")
++    elif lane == "computer_use":
++        cu = lanes["computer_use"]
++        res = cu.get("resolution") or [1920, 1080]
++        lines.extend(["### Computer use", "",
++                      f"Resolution: **{res[0]}×{res[1]}** · Overall: **{cu.get('passed', 0)}/{cu.get('total', 0)}** "
++                      f"({pct(cu.get('pass_rate'))}) in {number(cu.get('wall_s'))} s.", "",
++                      "| Track | Passed | Notes |",
++                      "|---|---:|---|",
++                      f"| UI grounding | {cu.get('grounding_passed', 0)}/{cu.get('grounding_total', 0)} | Single-frame pixel grounding |",
++                      f"| Multi-step GUI agent | {cu.get('agent_passed', 0)}/{cu.get('agent_total', 0)} | Multi-turn screenshot + tool-call loop ({number(cu.get('agent_median_wall_s'))} s median) |",
++                      f"| Concurrent vision | {cu.get('concurrent_passed', 0)}/{cu.get('concurrent_total', 0)} | {number(cu.get('concurrent_images_s'))} img/s ({number(cu.get('concurrent_wall_s'))} s) |",
++                      ""])
++    elif lane == "pacing":
++        pc = lanes["pacing"]
++        lines.extend(["### Interactive pacing & smoothness (Poisson)", "",
++                      f"Rate: **{pc.get('rate_rps')} req/s** · Measured: **{pc.get('completed_requests')}/{pc.get('measured_requests')}** "
++                      f"· SLO goodput: **{pct(pc.get('goodput_rate'))}**.", "",
++                      "| Metric | Value |", "|---|---:|",
++                      f"| ITL p50 / p95 / p99 (ms) | {number(pc.get('itl_p50_ms'))} / {number(pc.get('itl_p95_ms'))} / {number(pc.get('itl_p99_ms'))} |",
++                      f"| Max freeze gap (s) | {number(pc.get('max_gap_s'))} |",
++                      f"| Jitter ratio (p99 / p50) | {number(pc.get('jitter_ratio'))}× |",
++                      f"| Smooth chunks (<={int(pc.get('smooth_budget_ms') or 50)} ms) | {pct(pc.get('smooth_share'))} |",
++                      f"| Stream fairness (Jain) | {number(pc.get('fairness'))} |",
++                      f"| TTFT p50 / p95 (s) | {number(pc.get('ttft_p50_s'))} / {number(pc.get('ttft_p95_s'))} |",
++                      ""])
++    elif lane == "prefill_stall":
++        ps = lanes["prefill_stall"]
++        lines.extend(["### Long-prefill interference & tail stall", ""])
++        if "skip" in ps:
++            lines.extend([f"Skipped: {ps['skip']}.", ""])
++        else:
++            lines.extend([
++                f"Active decode streams: **{ps.get('decode_streams')}** · Cold prefill depth: **{ps.get('prefill_depth'):,}** tokens.", "",
++                "| Metric | Value |", "|---|---:|",
++                f"| Decode p99 stall (s) | {number(ps.get('decode_p99_stall_s'))} |",
++                f"| Decode max stall (s) | {number(ps.get('decode_max_stall_s'))} |",
++                f"| Short probe TTFT p50 (s) | {number(ps.get('probe_ttft_p50_s'))} |",
++                f"| Short probe TTFT p95 (s) | {number(ps.get('probe_ttft_p95_s'))} |",
++                f"| Cold prefill TTFT (s) | {number(ps.get('cold_prefill_ttft_s'))} |",
++                ""])
++    elif lane == "c4":
++        lines.extend(["### SparkGLM · staggered C4", "", "| Round | Wall (s) | Stream TTFT (s) | Longest visible gap (s) | Full streams |",
++                      "|---|---:|---|---:|---|"])
++        valid = []
++        for name, r in lanes["c4"].items():
++            ttft = ", ".join(number(s["ttft_s"]) for s in r["streams"])
++            gaps = [s["max_visible_gap_s"] for s in r["streams"] if s["max_visible_gap_s"] is not None]
++            lines.append(f"| {name} | {number(r['wall_s'])} | {ttft} | {number(max(gaps, default=None))} | {r['complete']} |")
++            if name != "warmup" and r["complete"]:
++                valid.append(r["wall_s"])
++        if len(valid) == result["protocol"]["c4"]["repetitions"]:
++            lines.extend(["", f"Median measured wall time **{number(median(valid))} s**."])
+         lines.append("")
+-    if "decode" in lanes:
+-        lines.extend(["## RigMark · generation, median", "", "| Workload | Tok/s | Last output (s) | Output tokens | Gates |",
++    elif lane == "decode":
++        lines.extend(["### RigMark · generation, median", "", "| Workload | Tok/s | Last output (s) | Output tokens | Gates |",
+                       "|---|---:|---:|---:|---:|"])
+         for name, r in lanes["decode"].items():
+             gates = r["gate"]
+             lines.append(f"| {name} | {number(r['tokens_s'])} | {number(r['last_s'])} | "
+                          f"{median(r['output_tokens']):g} | {gates['passed']}/{gates['total']} |")
+         lines.append("")
+-    if "concurrency" in lanes:
++    elif lane == "concurrency":
+         plan = result["protocol"]["concurrency"]
+-        lines.extend(["## RigMark · concurrency", "",
++        lines.extend(["### RigMark · concurrency", "",
+                       f"{plan['workload'].capitalize()} prompts started together, {plan['output']} output tokens each, "
+                       f"median of {plan['rounds']} rounds. Aggregate throughput includes prefill and scheduling.", "",
+                       "| Requests | Aggregate tok/s | Per-stream tok/s | Per-stream TTFT (s) |", "|---:|---:|---:|---:|"])
+@@ -84,21 +153,18 @@ def render(result):
+             lines.append(f"| {level} | {number(r['aggregate_tokens_s'])} | {number(r['stream_tokens_s'])} | "
+                          f"{number(r['stream_ttft_s'])} |")
+         lines.append("")
+-    if "c4" in lanes:
+-        lines.extend(["## SparkGLM · staggered C4", "", "| Round | Wall (s) | Stream TTFT (s) | Longest visible gap (s) | Full streams |",
+-                      "|---|---:|---|---:|---|"])
+-        valid = []
+-        for name, r in lanes["c4"].items():
+-            ttft = ", ".join(number(s["ttft_s"]) for s in r["streams"])
+-            gaps = [s["max_visible_gap_s"] for s in r["streams"] if s["max_visible_gap_s"] is not None]
+-            lines.append(f"| {name} | {number(r['wall_s'])} | {ttft} | {number(max(gaps, default=None))} | {r['complete']} |")
+-            if name != "warmup" and r["complete"]:
+-                valid.append(r["wall_s"])
+-        if len(valid) == result["protocol"]["c4"]["repetitions"]:
+-            lines.extend(["", f"Median measured wall time **{number(median(valid))} s**."])
++    elif lane == "sessions":
++        lines.extend(["### High-concurrency multi-turn sessions (32 / 64)", "",
++                      "| Sessions | Completion | Aggregate tok/s | TTFT p50 (s) | TTFT p95 (s) | ITL p99 (ms) | Max gap (s) | Fairness | Wall (s) |",
++                      "|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
++        for level, r in lanes["sessions"].items():
++            lines.append(f"| {level} | {pct(r.get('completion_rate'))} | {number(r.get('aggregate_tokens_s'))} | "
++                         f"{number(r.get('ttft_p50_s'))} | {number(r.get('ttft_p95_s'))} | "
++                         f"{number(r.get('itl_p99_ms'))} | {number(r.get('max_gap_s'))} | "
++                         f"{number(r.get('fairness'))} | {number(r.get('wall_s'))} |")
+         lines.append("")
+-    if "prefill" in lanes:
+-        lines.extend(["## RigMark · prefill", ""])
++    elif lane == "prefill":
++        lines.extend(["### RigMark · prefill", ""])
+         if result["portable"]:
+             lines.extend(["Skipped on this chat-only endpoint. Exact-depth prefill requires RigMark's token-ID completion path.", ""])
+         else:
+@@ -118,6 +184,90 @@ def render(result):
+         if skipped and not result["portable"]:
+             lines.extend(["", "Outside the declared context limit including output reserve: " + ", ".join(skipped) + "."])
+         lines.append("")
++    elif lane == "needles":
++        ndl = lanes["needles"]
++        lines.extend(["### Enntity · long-context 2-hop needles", "",
++                      f"Overall: **{ndl.get('passed', 0)}/{ndl.get('total', 0)}** "
++                      f"({number((ndl.get('pass_rate') or 0) * 100)}%) in {number(ndl.get('wall_s'))} s.", "",
++                      "| Target depth | Median prompt tokens | Passed | Seconds |",
++                      "|---:|---:|---:|---:|"])
++        for depth, row in (ndl.get("depths") or {}).items():
++            if "skip" in row:
++                lines.append(f"| {depth} | — | skipped ({row['skip']}) | — |")
++            else:
++                pt = f"{row['prompt_tokens_median']:,}" if row.get("prompt_tokens_median") is not None else "—"
++                lines.append(f"| {depth} | {pt} | {row['passed']}/{row['total']} | {number(row.get('wall_s'))} |")
++        lines.append("")
++    elif lane == "kv_retention":
++        kv = lanes["kv_retention"]
++        lines.extend(["### Multi-session KV retention & NVMe offload", ""])
++        if "skip" in kv:
++            lines.extend([f"Skipped: {kv['skip']}.", ""])
++        else:
++            lines.extend([
++                f"Sessions warmed: **{kv.get('sessions')}** × **{kv.get('session_tokens'):,}** tokens "
++                f"(working set **{kv.get('working_set_tokens', 0):,}** tokens).", "",
++                "| Metric | Value |", "|---|---:|",
++                f"| Replay cache hit rate | {pct(kv.get('cache_hit_rate'))} |",
++                f"| Cold TTFT median (s) | {number(kv.get('cold_ttft_median_s'))} |",
++                f"| Replay TTFT median (s) | {number(kv.get('replay_ttft_median_s'))} |",
++                f"| Replay speedup | {number(kv.get('replay_speedup_median'))}× |",
++                f"| Exact cold-vs-replay parity | {pct(kv.get('exact_replay_rate'))} |",
++                ""])
++    elif lane == "compliance":
++        cmp = lanes["compliance"]
++        lines.extend(["### API & full-feature compliance", "",
++                      f"Passed: **{cmp.get('passed', 0)}/{cmp.get('total', 0)}** ({pct(cmp.get('pass_rate'))}).", "",
++                      "| Check | Result |", "|---|---|"])
++        for feat, ok in (cmp.get("checks") or {}).items():
++            lines.append(f"| {feat} | {'pass' if ok else 'fail'} |")
++        lines.append("")
++    return lines
++
++
++def render(result):
++    lanes = result["lanes"]
++    meta = result["appliance"]
++    lines = [f"# {result['model']} · SparkModelBench", "",
++             f"{meta['hardware']} · {meta['serving_engine']}", "",
++             "Serving measurements and quality tasks by **Alex Ellis, OpenFaaS Ltd**. "
++             "[RigMark](https://github.com/alexellis/rigmark) · "
++             "[RigMark Quality](https://github.com/alexellis/rigmark-quality). "
++             "Protocol 5 organizes 15 lanes into 6 capability groups: correctness & fidelity, "
++             "agents & computer use, pacing & smoothness, concurrency & throughput, long context & KV cache, "
++             "and API compliance.", "",
++             f"Comparison `{result['comparison_id']}` · suite `{result['suite'][:12]}`", ""]
++    for idx, group in enumerate(GROUPS, 1):
++        present = [lane for lane in group["lanes"] if lane in lanes]
++        if not present:
++            continue
++        lines.extend([f"## {idx}. {group['label']}", "", f"*{group['exposes']}.*", ""])
++        for lane in present:
++            lines.extend(_render_lane(lane, result))
++    boot = result.get("boot_times") or {}
++    extra_feats = result.get("extra_features") or []
++    if boot or extra_feats:
++        lines.extend(["## Operations & Extra Features", "",
++                      "*Unscored operational metadata: startup times and additional stack capabilities.*", ""])
++        if boot:
++            lines.extend(["### Boot times", "", "| Mode | Seconds |", "|---|---:|"])
++            if boot.get("cold_s") is not None:
++                lines.append(f"| Cold boot | {number(boot.get('cold_s'))} |")
++            if boot.get("warm_s") is not None:
++                lines.append(f"| Warm boot | {number(boot.get('warm_s'))} |")
++            if boot.get("note"):
++                lines.extend(["", f"Note: {boot['note']}"])
++            lines.append("")
++        if extra_feats:
++            lines.extend(["### Extra features supported", ""])
++            for item in extra_feats:
++                if isinstance(item, dict):
++                    name = item.get("name", "")
++                    note = item.get("note", "")
++                    lines.append(f"- **{name}**" + (f" — {note}" if note else ""))
++                else:
++                    lines.append(f"- **{item}**")
++            lines.append("")
+     for lane, error in result["errors"].items():
+         lines.append(f"**{lane} harness error** — {error}")
+     return "\n".join(lines).rstrip() + "\n"
+diff --git a/lanes/__init__.py b/lanes/__init__.py
+new file mode 100644
+index 0000000..b07bc0f
+--- /dev/null
++++ b/lanes/__init__.py
+@@ -0,0 +1,110 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Capability-grouped benchmark lanes for SparkModelBench Protocol 5."""
++import json
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent.parent
++PLAN = json.loads((ROOT / "protocol.json").read_text())
++
++GROUPS = (
++    {
++        "id": "correctness",
++        "label": "Correctness & Fidelity",
++        "exposes": "Weight/math fidelity (prompt NLL), 0.0-ULP batch & prefix invariance, and stock sampling vs. temp=0 enforcement",
++        "lanes": ("fidelity", "determinism", "sampling"),
++    },
++    {
++        "id": "agents",
++        "label": "Agents & Computer Use",
++        "exposes": "End-to-end tool-calling agent tasks and high-res multimodal GUI computer use",
++        "lanes": ("quality", "computer_use"),
++    },
++    {
++        "id": "smoothness",
++        "label": "Pacing & Smoothness",
++        "exposes": "Interactive ITL p99, freeze gaps, jitter, SLO goodput, and prefill-decode interference",
++        "lanes": ("pacing", "prefill_stall", "c4"),
++    },
++    {
++        "id": "concurrency",
++        "label": "Concurrency & Throughput",
++        "exposes": "Single-stream decode, C1–C64 burst saturation, and 32/64 multi-turn long-context sessions",
++        "lanes": ("decode", "concurrency", "sessions"),
++    },
++    {
++        "id": "context",
++        "label": "Long Context & KV Cache",
++        "exposes": "1M prefill scaling, 16K–1M 2-hop recall, and >25M multi-session KV / NVMe offload retention",
++        "lanes": ("prefill", "needles", "kv_retention"),
++    },
++    {
++        "id": "compliance",
++        "label": "API & Feature Compliance",
++        "exposes": "Live OpenAI & agent API surface verification (vision, tools, streaming tools, reasoning, 1M context, schema, cache counters)",
++        "lanes": ("compliance",),
++    },
++)
++
++GROUP_IDS = tuple(g["id"] for g in GROUPS)
++GROUPS_BY_ID = {g["id"]: g for g in GROUPS}
++LANE_TO_GROUP = {lane: g["id"] for g in GROUPS for lane in g["lanes"]}
++ALL_LANES = [lane for g in GROUPS for lane in g["lanes"]]
++
++WORKLOAD_FILES = [
++    "run.py",
++    "protocol.json",
++    "fidelity_corpus.json",
++    "leaderboard/capabilities.py",
++    "leaderboard/capability_profiles.json",
++    "lanes/__init__.py",
++    "lanes/controls.py",
++    "lanes/correctness/__init__.py",
++    "lanes/correctness/fidelity.py",
++    "lanes/correctness/determinism.py",
++    "lanes/correctness/sampling.py",
++    "lanes/agents/__init__.py",
++    "lanes/agents/computer_use.py",
++    "lanes/smoothness/__init__.py",
++    "lanes/smoothness/pacing.py",
++    "lanes/smoothness/prefill_stall.py",
++    "lanes/smoothness/field_guide.py",
++    "lanes/concurrency/__init__.py",
++    "lanes/concurrency/sessions.py",
++    "lanes/context/__init__.py",
++    "lanes/context/needles.py",
++    "lanes/context/kv_retention.py",
++    "lanes/compliance/__init__.py",
++    "lanes/compliance/probes.py",
++]
++
++
++def resolve_lanes(lanes=None, groups=None):
++    """Resolve CLI --lanes and/or --group selections into an ordered deduplicated lane list.
++
++    If neither is supplied, returns the full Protocol 5 suite in canonical group order.
++    If only --lanes is supplied, preserves the caller's order and rejects duplicate entries.
++    If --group is supplied (alone or combined with --lanes), expands groups in canonical order
++    and appends any additional explicit lanes without duplicates.
++    """
++    if not lanes and not groups:
++        return list(ALL_LANES)
++    if lanes and len(lanes) != len(set(lanes)):
++        raise ValueError("each lane can be requested once")
++    if groups and len(groups) != len(set(groups)):
++        raise ValueError("each group can be requested once")
++    if not groups:
++        return list(lanes)
++    ordered = []
++    seen = set()
++    for gid in groups:
++        if gid not in GROUPS_BY_ID:
++            raise ValueError(f"unknown group: {gid}")
++        for lane in GROUPS_BY_ID[gid]["lanes"]:
++            if lane not in seen:
++                ordered.append(lane)
++                seen.add(lane)
++    for lane in (lanes or ()):
++        if lane not in seen:
++            ordered.append(lane)
++            seen.add(lane)
++    return ordered
+diff --git a/lanes/agents/__init__.py b/lanes/agents/__init__.py
+new file mode 100644
+index 0000000..c4ecf4d
+--- /dev/null
++++ b/lanes/agents/__init__.py
+@@ -0,0 +1,5 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Agents & Computer Use lanes: high-res multimodal UI grounding & GUI agent loops."""
++from lanes.agents.computer_use import run_computer_use
++
++__all__ = ["run_computer_use"]
+diff --git a/lanes/agents/computer_use.py b/lanes/agents/computer_use.py
+new file mode 100644
+index 0000000..79a1ab6
+--- /dev/null
++++ b/lanes/agents/computer_use.py
+@@ -0,0 +1,581 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Deterministic offline Computer Use benchmark: high-res UI grounding, multi-step GUI loop, and concurrent visual sessions."""
++import base64
++import concurrent.futures
++import json
++import random
++import re
++from statistics import median
++import struct
++import threading
++import time
++import urllib.error
++import urllib.request
++import zlib
++
++from lanes.controls import chat_params
++
++# Minimal crisp 5x7 uppercase/digit bitmap font for rendering readable labels on synthetic desktop screenshots.
++FONT_5X7 = {
++    " ": (0, 0, 0, 0, 0, 0, 0),
++    "A": (0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001),
++    "B": (0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110),
++    "C": (0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110),
++    "D": (0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100),
++    "E": (0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111),
++    "F": (0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000),
++    "G": (0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110),
++    "H": (0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001),
++    "I": (0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110),
++    "J": (0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100),
++    "K": (0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001),
++    "L": (0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111),
++    "M": (0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001),
++    "N": (0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001),
++    "O": (0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110),
++    "P": (0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000),
++    "Q": (0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101),
++    "R": (0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001),
++    "S": (0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110),
++    "T": (0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100),
++    "U": (0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110),
++    "V": (0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100),
++    "W": (0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001),
++    "X": (0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001),
++    "Y": (0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100),
++    "Z": (0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111),
++    "0": (0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110),
++    "1": (0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110),
++    "2": (0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111),
++    "3": (0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110),
++    "4": (0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010),
++    "5": (0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110),
++    "6": (0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110),
++    "7": (0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000),
++    "8": (0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110),
++    "9": (0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110),
++    "-": (0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000),
++    ":": (0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000),
++    ".": (0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100),
++}
++
++UI_BUTTON_LABELS = (
++    "DEPLOY", "EXPORT", "SETTINGS", "REBUILD", "ARCHIVE", "APPROVE",
++    "CANCEL", "REFRESH", "METRICS", "LOGS", "BILLING", "SECURITY",
++)
++
++COMPUTER_TOOLS = [
++    {
++        "type": "function",
++        "function": {
++            "name": "click",
++            "description": "Click at pixel coordinates (x, y) on the 1920x1080 screen.",
++            "parameters": {
++                "type": "object",
++                "properties": {
++                    "x": {"type": "integer", "description": "Horizontal pixel coordinate (0..1919)."},
++                    "y": {"type": "integer", "description": "Vertical pixel coordinate (0..1079)."},
++                },
++                "required": ["x", "y"],
++            },
++        },
++    },
++    {
++        "type": "function",
++        "function": {
++            "name": "type_text",
++            "description": "Type text into the currently focused input field.",
++            "parameters": {
++                "type": "object",
++                "properties": {
++                    "text": {"type": "string", "description": "Exact text to enter."},
++                },
++                "required": ["text"],
++            },
++        },
++    },
++    {
++        "type": "function",
++        "function": {
++            "name": "finish",
++            "description": "Finish the task and report the confirmation code shown on screen.",
++            "parameters": {
++                "type": "object",
++                "properties": {
++                    "code": {"type": "string", "description": "Confirmation code displayed after completing the workflow."},
++                },
++                "required": ["code"],
++            },
++        },
++    },
++]
++
++
++def _encode_png(width, height, rgb_buf):
++    def chunk(kind, data):
++        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
++
++    stride = width * 3
++    rows = bytearray((stride + 1) * height)
++    for y in range(height):
++        dst = y * (stride + 1)
++        rows[dst] = 0
++        src = y * stride
++        rows[dst + 1:dst + 1 + stride] = rgb_buf[src:src + stride]
++    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
++    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows), 1)) + chunk(b"IEND", b"")
++    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
++
++
++def _fill_rect(buf, width, height, x0, y0, x1, y1, color):
++    x0 = max(0, min(width, x0))
++    x1 = max(0, min(width, x1))
++    y0 = max(0, min(height, y0))
++    y1 = max(0, min(height, y1))
++    if x1 <= x0 or y1 <= y0:
++        return
++    row_bytes = bytes(color) * (x1 - x0)
++    stride = width * 3
++    for y in range(y0, y1):
++        off = y * stride + x0 * 3
++        buf[off:off + len(row_bytes)] = row_bytes
++
++
++def _draw_text(buf, width, height, x, y, text, color, scale=3):
++    cx = x
++    for ch in text.upper():
++        glyph = FONT_5X7.get(ch, FONT_5X7[" "])
++        for ry, bits in enumerate(glyph):
++            for rx in range(5):
++                if bits & (1 << (4 - rx)):
++                    _fill_rect(
++                        buf, width, height,
++                        cx + rx * scale, y + ry * scale,
++                        cx + (rx + 1) * scale, y + (ry + 1) * scale,
++                        color,
++                    )
++        cx += 6 * scale
++
++
++def render_desktop_scene(width, height, widgets, banner="CONSOLE", status_text=""):
++    """Render a deterministic desktop UI screenshot with crisp buttons, inputs, and status banner."""
++    buf = bytearray(bytes((24, 28, 38)) * (width * height))
++    # Top window chrome bar
++    _fill_rect(buf, width, height, 0, 0, width, 72, (36, 44, 62))
++    _draw_text(buf, width, height, 32, 22, banner, (235, 240, 250), scale=4)
++    if status_text:
++        _draw_text(buf, width, height, width - 520, 24, status_text, (130, 235, 175), scale=3)
++    # Main app card
++    _fill_rect(buf, width, height, 80, 110, width - 80, height - 80, (242, 245, 250))
++    for w in widgets:
++        x0, y0, x1, y1 = w["bbox"]
++        fill = w.get("fill", (45, 98, 212))
++        border = w.get("border", (20, 32, 56))
++        fg = w.get("fg", (255, 255, 255))
++        _fill_rect(buf, width, height, x0 - 3, y0 - 3, x1 + 3, y1 + 3, border)
++        _fill_rect(buf, width, height, x0, y0, x1, y1, fill)
++        _draw_text(buf, width, height, x0 + 22, y0 + max(14, (y1 - y0 - 21) // 2), w["label"], fg, scale=3)
++    return _encode_png(width, height, buf)
++
++
++def _make_grounding_case(rng, width, height, idx):
++    labels = list(UI_BUTTON_LABELS)
++    rng.shuffle(labels)
++    chosen = labels[:6]
++    cols, rows = 3, 2
++    cell_w = (width - 280) // cols
++    cell_h = (height - 280) // rows
++    widgets = []
++    palette = [
++        (37, 99, 235), (16, 138, 86), (185, 62, 42),
++        (118, 58, 198), (18, 128, 148), (178, 102, 18),
++    ]
++    for i, label in enumerate(chosen):
++        c, r = i % cols, i // cols
++        jx = rng.randint(15, max(20, cell_w - 300))
++        jy = rng.randint(25, max(30, cell_h - 130))
++        x0 = 140 + c * cell_w + jx
++        y0 = 180 + r * cell_h + jy
++        bw = max(210, len(label) * 18 + 54)
++        bh = 76
++        widgets.append({"label": label, "bbox": [x0, y0, x0 + bw, y0 + bh], "fill": palette[i % len(palette)]})
++    target = rng.choice(widgets)
++    img = render_desktop_scene(width, height, widgets, banner=f"WORKSPACE {idx + 1}")
++    return {"id": f"ground-{idx + 1}", "target_label": target["label"], "bbox": target["bbox"],
++            "widgets": widgets, "image_url": img}
++
++
++def _parse_coords(text, width, height):
++    """Extract (x, y) pixel coordinates from JSON, click(x, y), or grounding tokens."""
++    if not text:
++        return None
++    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
++    # Try JSON object first
++    for m in re.finditer(r"\{[^{}]*\}", cleaned):
++        try:
++            obj = json.loads(m.group(0))
++            if "x" in obj and "y" in obj:
++                x, y = float(obj["x"]), float(obj["y"])
++                if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
++                    return int(round(x * width)), int(round(y * height))
++                return int(round(x)), int(round(y))
++        except (ValueError, TypeError):
++            pass
++    # Try coordinate pair like (x, y), [x, y], or x=..., y=...
++    m = re.search(r"(?:click\s*)?[\(\[]\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*[\)\]]", cleaned, flags=re.I)
++    if m:
++        x, y = float(m.group(1)), float(m.group(2))
++        if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
++            return int(round(x * width)), int(round(y * height))
++        return int(round(x)), int(round(y))
++    return None
++
++
++def _in_bbox(pt, bbox):
++    if pt is None:
++        return False
++    x, y = pt
++    x0, y0, x1, y1 = bbox
++    return x0 <= x <= x1 and y0 <= y <= y1
++
++
++def _chat(base, model, key, payload, timeout=600):
++    headers = {"Content-Type": "application/json"}
++    if key:
++        headers["Authorization"] = "Bearer " + key
++    req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(payload).encode("utf-8"), headers=headers)
++    t0 = time.monotonic()
++    with urllib.request.urlopen(req, timeout=timeout) as resp:
++        data = json.loads(resp.read().decode("utf-8"))
++    elapsed = time.monotonic() - t0
++    if isinstance(data, dict) and data.get("error"):
++        raise RuntimeError(str(data["error"])[:200])
++    return data, elapsed
++
++
++def _run_grounding(base, model, key, width, height, high_res, count, max_tokens, effort, seed, timeout, portable=False):
++    rng = random.Random(seed)
++    hi_w, hi_h = int(high_res[0]), int(high_res[1])
++    cases = []
++    passed = 0
++    total_wall = 0.0
++    for idx in range(count):
++        w, h = (hi_w, hi_h) if (idx % 2 == 1) else (width, height)
++        case = _make_grounding_case(rng, w, h, idx)
++        prompt = (
++            f"You are viewing a {w}x{h} desktop screenshot. "
++            f"Locate the button labeled \"{case['target_label']}\" and return its center pixel coordinates "
++            "as JSON {\"x\": <int>, \"y\": <int>} with no other text."
++        )
++        payload = {
++            "model": model,
++            "messages": [{"role": "user", "content": [
++                {"type": "text", "text": prompt},
++                {"type": "image_url", "image_url": {"url": case["image_url"]}},
++            ]}],
++            "max_tokens": max_tokens,
++            **chat_params(thinking=True, effort=effort, temperature=0, top_p=1, seed=seed + idx, portable=portable),
++        }
++        t0 = time.monotonic()
++        try:
++            data, wall = _chat(base, model, key, payload, timeout=timeout)
++            msg = data["choices"][0].get("message") or {}
++            pt = _parse_coords(msg.get("content") or "", w, h)
++            ok = _in_bbox(pt, case["bbox"])
++            err = None
++        except (OSError, ValueError, KeyError, IndexError, RuntimeError, urllib.error.URLError) as exc:
++            wall = time.monotonic() - t0
++            pt, ok, err = None, False, str(exc)[:200]
++        if ok:
++            passed += 1
++        total_wall += wall
++        cases.append({
++            "id": case["id"],
++            "resolution": [w, h],
++            "target": case["target_label"],
++            "bbox": case["bbox"],
++            "predicted": list(pt) if pt else None,
++            "passed": ok,
++            "wall_s": round(wall, 3),
++            "error": err,
++        })
++    return {"passed": passed, "total": count, "pass_rate": round(passed / count, 4) if count else 0.0,
++            "wall_s": round(total_wall, 2), "cases": cases}
++
++
++def _run_agent_workflow(base, model, key, width, height, count, max_tokens, max_turns, agent_steps, effort, seed, timeout, portable=False):
++    """Multi-turn screenshot -> tool-call -> updated-screenshot GUI wizard (up to 8 screenshots in one trajectory)."""
++    rng = random.Random(seed + 900)
++    cases = []
++    passed = 0
++    total_wall = 0.0
++    stages = max(4, min(int(agent_steps or 8), 8))
++    for idx in range(count):
++        token = f"TK{rng.randint(1000, 9999)}"
++        confirm_code = f"OK-{rng.randint(1000, 9999)}"
++        # Deterministic stage widgets across up to 8 screens
++        ix0, iy0 = rng.randint(140, 320), rng.randint(200, 340)
++        input_box = [ix0, iy0, ix0 + 420, iy0 + 76]
++        sx0, sy0 = rng.randint(760, 1140), rng.randint(460, 660)
++        submit_box = [sx0, sy0, sx0 + 260, sy0 + 76]
++        extra_labels = ["VERIFY", "AUDIT", "STAGE", "APPROVE"]
++        extra_boxes = []
++        for s_i in range(max(0, stages - 4)):
++            ex0 = 160 + (s_i % 2) * 520 + rng.randint(0, 60)
++            ey0 = 240 + (s_i // 2) * 180 + rng.randint(0, 40)
++            extra_boxes.append((extra_labels[s_i % len(extra_labels)], [ex0, ey0, ex0 + 260, ey0 + 76]))
++        distractor_box = [160, 740, 420, 816]
++
++        focused = False
++        typed = ""
++        extra_idx = 0
++        submitted = False
++        screenshots_sent = 0
++
++        def render_state():
++            nonlocal screenshots_sent
++            screenshots_sent += 1
++            if extra_idx < len(extra_boxes) and typed == token:
++                lbl, box = extra_boxes[extra_idx]
++                widgets = [
++                    {"label": f"STEP {extra_idx + 1}: {lbl}", "bbox": box, "fill": (118, 58, 198), "fg": (255, 255, 255)},
++                    {"label": "CANCEL", "bbox": distractor_box, "fill": (185, 62, 42), "fg": (255, 255, 255)},
++                ]
++                status = f"STAGE {extra_idx + 1} OF {len(extra_boxes)}"
++            else:
++                widgets = [
++                    {"label": f"CODE: {typed}" if typed else "CODE INPUT",
++                     "bbox": input_box,
++                     "fill": (255, 255, 255),
++                     "border": (37, 99, 235) if focused else (120, 130, 148),
++                     "fg": (20, 24, 34)},
++                    {"label": "SUBMIT", "bbox": submit_box, "fill": (16, 138, 86), "fg": (255, 255, 255)},
++                    {"label": "CANCEL", "bbox": distractor_box, "fill": (185, 62, 42), "fg": (255, 255, 255)},
++                ]
++                status = f"DONE {confirm_code}" if submitted else "READY"
++            return render_desktop_scene(width, height, widgets, banner=f"TASK {idx + 1}", status_text=status)
++
++        extra_desc = (
++            f"3) Click each purple STEP button shown in sequence ({len(extra_boxes)} confirmation screens).\n"
++            if extra_boxes else ""
++        )
++        messages = [{
++            "role": "user",
++            "content": [
++                {"type": "text", "text": (
++                    f"Complete this multi-step GUI workflow on the {width}x{height} screen using the tools:\n"
++                    f"1) Click the CODE INPUT box.\n"
++                    f"2) Type the exact token {token}.\n"
++                    f"{extra_desc}"
++                    f"{'4' if extra_boxes else '3'}) Click SUBMIT when it appears.\n"
++                    f"{'5' if extra_boxes else '4'}) Read the confirmation code shown in the top-right status bar after submitting and call finish(code)."
++                )},
++                {"type": "image_url", "image_url": {"url": render_state()}},
++            ],
++        }]
++        ok = False
++        err = None
++        turns = 0
++        actions = []
++        turn_cached_tokens = []
++        t_start = time.monotonic()
++        try:
++            for turn in range(max_turns):
++                turns = turn + 1
++                payload = {
++                    "model": model,
++                    "messages": messages,
++                    "tools": COMPUTER_TOOLS,
++                    "max_tokens": max_tokens,
++                    **chat_params(thinking=True, effort=effort, temperature=0, top_p=1,
++                                  seed=seed + idx * 20 + turn, portable=portable),
++                }
++                data, _ = _chat(base, model, key, payload, timeout=timeout)
++                usage = data.get("usage") or {}
++                pt_details = usage.get("prompt_tokens_details") or {}
++                ct = pt_details.get("cached_tokens", usage.get("cached_tokens"))
++                if isinstance(ct, int):
++                    turn_cached_tokens.append(ct)
++                msg = data["choices"][0].get("message") or {}
++                messages.append(msg)
++                calls = msg.get("tool_calls") or []
++                if not calls:
++                    break
++                finished_task = False
++                for call in calls:
++                    fn = call.get("function") or {}
++                    name = fn.get("name")
++                    raw_args = fn.get("arguments") or "{}"
++                    args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
++                    actions.append({"tool": name, "args": args})
++                    if name == "click":
++                        pt = (int(round(float(args["x"]))), int(round(float(args["y"]))))
++                        if extra_idx < len(extra_boxes) and typed == token:
++                            lbl, box = extra_boxes[extra_idx]
++                            if _in_bbox(pt, box):
++                                extra_idx += 1
++                                tool_out = f"Clicked {lbl} ({extra_idx}/{len(extra_boxes)})."
++                            else:
++                                tool_out = f"Clicked ({pt[0]}, {pt[1]})."
++                        elif _in_bbox(pt, input_box):
++                            focused = True
++                            tool_out = "Clicked CODE INPUT (focused)."
++                        elif _in_bbox(pt, submit_box):
++                            if typed == token and extra_idx >= len(extra_boxes):
++                                submitted = True
++                                tool_out = "Clicked SUBMIT. Status updated."
++                            else:
++                                tool_out = "Clicked SUBMIT, prerequisites incomplete."
++                        else:
++                            tool_out = f"Clicked ({pt[0]}, {pt[1]})."
++                    elif name == "type_text":
++                        if focused:
++                            typed = str(args.get("text", "")).strip()
++                            tool_out = f"Typed '{typed}'."
++                        else:
++                            tool_out = "No input focused."
++                    elif name == "finish":
++                        got_code = str(args.get("code", "")).strip().upper()
++                        ok = submitted and got_code == confirm_code
++                        tool_out = "Recorded."
++                        finished_task = True
++                    else:
++                        tool_out = f"Unknown tool {name}."
++                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": tool_out})
++                if finished_task:
++                    break
++                messages.append({
++                    "role": "user",
++                    "content": [
++                        {"type": "text", "text": "Updated screen after your action:"},
++                        {"type": "image_url", "image_url": {"url": render_state()}},
++                    ],
++                })
++        except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError, urllib.error.URLError) as exc:
++            err = str(exc)[:200]
++        wall = time.monotonic() - t_start
++        if ok:
++            passed += 1
++        total_wall += wall
++        cases.append({
++            "id": f"agent-{idx + 1}",
++            "token": token,
++            "confirm_code": confirm_code,
++            "turns": turns,
++            "screenshots": screenshots_sent,
++            "cached_tokens_per_turn": turn_cached_tokens,
++            "actions": actions,
++            "passed": ok,
++            "wall_s": round(wall, 3),
++            "error": err,
++        })
++    passed_walls = [c["wall_s"] for c in cases if c["passed"] and c["wall_s"] > 0]
++    total_cached = sum(sum(c["cached_tokens_per_turn"]) for c in cases)
++    return {
++        "passed": passed,
++        "total": count,
++        "pass_rate": round(passed / count, 4) if count else 0.0,
++        "median_wall_s": round(median(passed_walls), 3) if passed_walls else None,
++        "cached_tokens_total": total_cached,
++        "wall_s": round(total_wall, 2),
++        "cases": cases,
++    }
++
++
++def _run_concurrent_vision(base, model, key, width, height, concurrency, max_tokens, effort, seed, timeout, portable=False):
++    """Fire concurrent high-res UI grounding requests to test vision concurrency throughput."""
++    rng = random.Random(seed + 1800)
++    fixtures = [_make_grounding_case(rng, width, height, i) for i in range(concurrency)]
++    barrier = threading.Barrier(concurrency) if concurrency > 1 else None
++
++    def worker(i):
++        case = fixtures[i]
++        prompt = (
++            f"Locate the button labeled \"{case['target_label']}\" on this {width}x{height} screen. "
++            "Return JSON {\"x\": <int>, \"y\": <int>}."
++        )
++        payload = {
++            "model": model,
++            "messages": [{"role": "user", "content": [
++                {"type": "text", "text": prompt},
++                {"type": "image_url", "image_url": {"url": case["image_url"]}},
++            ]}],
++            "max_tokens": max_tokens,
++            **chat_params(thinking=True, effort=effort, temperature=0, top_p=1, seed=seed + 500 + i, portable=portable),
++        }
++        if barrier:
++            barrier.wait()
++        t0 = time.monotonic()
++        try:
++            data, wall = _chat(base, model, key, payload, timeout=timeout)
++            msg = data["choices"][0].get("message") or {}
++            pt = _parse_coords(msg.get("content") or "", width, height)
++            ok = _in_bbox(pt, case["bbox"])
++            err = None
++        except (OSError, ValueError, KeyError, IndexError, RuntimeError, urllib.error.URLError) as exc:
++            wall = time.monotonic() - t0
++            ok, err = False, str(exc)[:200]
++        return {"stream": i, "passed": ok, "wall_s": round(wall, 3), "error": err}
++
++    t0 = time.monotonic()
++    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
++        rows = list(pool.map(worker, range(concurrency)))
++    wall = time.monotonic() - t0
++    passed = sum(1 for r in rows if r["passed"])
++    return {
++        "concurrency": concurrency,
++        "passed": passed,
++        "total": concurrency,
++        "pass_rate": round(passed / concurrency, 4) if concurrency else 0.0,
++        "wall_s": round(wall, 2),
++        "images_per_s": round(concurrency / max(wall, 1e-6), 3),
++        "streams": rows,
++    }
++
++
++def run_computer_use(base, model, key, effort, settings, portable=False):
++    """Run all three Computer Use sub-benchmarks (high-res grounding, 8-screen GUI agent, concurrent vision)."""
++    width, height = int(settings["resolution"][0]), int(settings["resolution"][1])
++    high_res = settings.get("high_res") or [width, height]
++    seed = int(settings.get("seed", 20261224))
++    max_tokens = int(settings.get("max_tokens", 2048))
++    max_turns = int(settings.get("max_turns", 12))
++    agent_steps = int(settings.get("agent_steps", 8))
++    timeout = int(settings.get("timeout_s", 600))
++
++    grounding = _run_grounding(
++        base, model, key, width, height, high_res, int(settings.get("grounding_tasks", 6)),
++        max_tokens, effort, seed, timeout, portable=portable,
++    )
++    agent = _run_agent_workflow(
++        base, model, key, width, height, int(settings.get("agent_tasks", 4)),
++        max_tokens, max_turns, agent_steps, effort, seed, timeout, portable=portable,
++    )
++    concurrent_vis = _run_concurrent_vision(
++        base, model, key, width, height, int(settings.get("concurrent_images", 8)),
++        max_tokens, effort, seed, timeout, portable=portable,
++    )
++
++    total_passed = grounding["passed"] + agent["passed"] + concurrent_vis["passed"]
++    total_cases = grounding["total"] + agent["total"] + concurrent_vis["total"]
++    summary = {
++        "resolution": [width, height],
++        "high_res": [int(high_res[0]), int(high_res[1])],
++        "agent_steps": agent_steps,
++        "grounding_passed": grounding["passed"],
++        "grounding_total": grounding["total"],
++        "agent_passed": agent["passed"],
++        "agent_total": agent["total"],
++        "agent_median_wall_s": agent["median_wall_s"],
++        "agent_cached_tokens": agent["cached_tokens_total"],
++        "concurrent_passed": concurrent_vis["passed"],
++        "concurrent_total": concurrent_vis["total"],
++        "concurrent_wall_s": concurrent_vis["wall_s"],
++        "concurrent_images_s": concurrent_vis["images_per_s"],
++        "passed": total_passed,
++        "total": total_cases,
++        "pass_rate": round(total_passed / total_cases, 4) if total_cases else 0.0,
++        "wall_s": round(grounding["wall_s"] + agent["wall_s"] + concurrent_vis["wall_s"], 2),
++    }
++    raw = {"summary": summary, "grounding": grounding, "agent": agent, "concurrent": concurrent_vis}
++    return summary, raw
+diff --git a/lanes/compliance/__init__.py b/lanes/compliance/__init__.py
+new file mode 100644
+index 0000000..65b203a
+--- /dev/null
++++ b/lanes/compliance/__init__.py
+@@ -0,0 +1,5 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""API & Feature Compliance lane: live verification of OpenAI & agent capabilities."""
++from lanes.compliance.probes import run_compliance
++
++__all__ = ["run_compliance"]
+diff --git a/lanes/compliance/probes.py b/lanes/compliance/probes.py
+new file mode 100644
+index 0000000..fe22352
+--- /dev/null
++++ b/lanes/compliance/probes.py
+@@ -0,0 +1,248 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Scored API and full-feature compliance lane covering model modalities, streaming tools, and OpenAI/agent endpoints."""
++import json
++import secrets
++import time
++import urllib.request
++
++from leaderboard import capabilities as cap
++from lanes.controls import chat_params
++
++
++def _stream_tool_call(base, key, payload, timeout=180):
++    """Consume an SSE /v1/chat/completions stream and reassemble incremental tool_call deltas."""
++    headers = {"Content-Type": "application/json"}
++    if key:
++        headers["Authorization"] = "Bearer " + key
++    req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(payload).encode("utf-8"), headers=headers)
++    calls = {}
++    content_parts = []
++    finish_reason = None
++    delta_chunks = 0
++    with urllib.request.urlopen(req, timeout=timeout) as resp:
++        for raw in resp:
++            if not raw.startswith(b"data:"):
++                continue
++            val = raw[5:].strip()
++            if val == b"[DONE]":
++                break
++            obj = json.loads(val)
++            if obj.get("error"):
++                raise RuntimeError(str(obj["error"])[:200])
++            for choice in obj.get("choices", []):
++                delta = choice.get("delta") or {}
++                if delta.get("content"):
++                    content_parts.append(delta["content"])
++                for tc in delta.get("tool_calls") or []:
++                    delta_chunks += 1
++                    idx = tc.get("index", 0)
++                    slot = calls.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
++                    if tc.get("id"):
++                        slot["id"] = tc["id"]
++                    if tc.get("type"):
++                        slot["type"] = tc["type"]
++                    fn = tc.get("function") or {}
++                    if fn.get("name"):
++                        slot["function"]["name"] += fn["name"]
++                    if fn.get("arguments"):
++                        slot["function"]["arguments"] += fn["arguments"]
++                if choice.get("finish_reason"):
++                    finish_reason = choice["finish_reason"]
++    ordered = [calls[k] for k in sorted(calls)]
++    return {
++        "finish_reason": finish_reason,
++        "delta_chunks": delta_chunks,
++        "message": {"role": "assistant", "content": "".join(content_parts), "tool_calls": ordered},
++    }
++
++
++def _probe_feature(feature, model, nonce, context, send, base, key, effort, portable):
++    """Run an individual compliance check with explicit sampling and reasoning controls."""
++    code = nonce[:8]
++    ctrl = lambda thinking=True, eff=effort, s=20261224: chat_params(
++        thinking=thinking, effort=eff, temperature=0, top_p=1, seed=s, portable=portable
++    )
++
++    def chat(messages, thinking=True, eff=effort, **extra):
++        payload = {"model": model, "messages": messages, "max_tokens": 2048, **ctrl(thinking, eff), **extra}
++        choice = send("/v1/chat/completions", payload)["choices"][0]
++        if choice["finish_reason"] not in ("stop", "tool_calls"):
++            raise ValueError("incomplete response")
++        return choice["message"]
++
++    def user(content):
++        return {"role": "user", "content": content}
++
++    def ans(msg):
++        return (msg.get("content") or "").strip().lower()
++
++    if feature == "text":
++        return ans(chat([user("Reply with exactly " + code)])) == code
++
++    if feature == "chat":
++        messages = [user("Remember " + code + ". Reply only OK.")]
++        first = chat(messages)
++        return ans(first) == "ok" and ans(chat(messages + [first, user("Repeat only the code.")])) == code
++
++    if feature == "tools":
++        schema = {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}
++        tools = [{"type": "function", "function": {"name": "lookup", "parameters": schema}}]
++        messages = [user(f"Use lookup with key {code}. Reply only with the returned value.")]
++        first = chat(messages, tools=tools)
++        call, = first["tool_calls"]
++        fn = call["function"]
++        if not call["id"] or call["type"] != "function" or fn["name"] != "lookup" or json.loads(fn["arguments"]) != {"key": code}:
++            return False
++        value = nonce[8:16]
++        reply = {"role": "tool", "tool_call_id": call["id"], "content": value}
++        return ans(chat(messages + [first, reply], tools=tools)) == value
++
++    if feature == "streaming_tools":
++        schema = {
++            "type": "object",
++            "properties": {"key": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}},
++            "required": ["key", "tags"],
++        }
++        tools = [{"type": "function", "function": {"name": "lookup_tags", "parameters": schema}}]
++        messages = [user(f'Call lookup_tags with key "{code}" and tags ["alpha", "beta"]. Reply only with the returned value.')]
++        payload = {
++            "model": model,
++            "messages": messages,
++            "tools": tools,
++            "max_tokens": 2048,
++            "stream": True,
++            **ctrl(True, effort),
++        }
++        streamed = _stream_tool_call(base, key, payload)
++        first = streamed["message"]
++        if not first["tool_calls"] or streamed["delta_chunks"] < 1:
++            return False
++        call = first["tool_calls"][0]
++        fn = call["function"]
++        parsed = json.loads(fn["arguments"])
++        if not call["id"] or fn["name"] != "lookup_tags" or parsed.get("key") != code or parsed.get("tags") != ["alpha", "beta"]:
++            return False
++        value = nonce[16:24]
++        reply = {"role": "tool", "tool_call_id": call["id"], "content": value}
++        return ans(chat(messages + [first, reply], tools=tools)) == value
++
++    if feature == "reasoning":
++        for eff in ("low", "high"):
++            a = int(code, 16) % 1000 + 23
++            msg = chat([user(f"Calculate {a} times 13. Return only the number.")], thinking=True, eff=eff)
++            if ans(msg) != str(a * 13) or not (msg.get("reasoning_content") or msg.get("reasoning")):
++                return False
++        return True
++
++    if feature == "thinking_toggle":
++        off_msg = chat([user(f"Reply with exactly {code}.")], thinking=False)
++        off_ok = (
++            ans(off_msg) == code
++            and not (off_msg.get("reasoning_content") or off_msg.get("reasoning"))
++            and "<think>" not in (off_msg.get("content") or "")
++        )
++        on_msg = chat([user("Compute 29 times 17 and reply with only the number.")], thinking=True, eff="low")
++        on_ok = "493" in (on_msg.get("content") or "") and bool(
++            on_msg.get("reasoning_content") or on_msg.get("reasoning") or "<think>" in (on_msg.get("content") or "")
++        )
++        return off_ok and on_ok
++
++    if feature == "vision":
++        colors = list(cap.COLORS)
++        for i in (0, 1):
++            color = colors.pop(int(nonce[i], 16) % len(colors))
++            content = [{"type": "text", "text": "Which color fills the image? Reply only red, green, blue or yellow."},
++                       {"type": "image_url", "image_url": {"url": cap.image_url(color)}}]
++            if ans(chat([user(content)])) != color:
++                return False
++        return True
++
++    if feature == "structured":
++        schema = {"type": "object", "properties": {"code": {"type": "string"}},
++                  "additionalProperties": False, "required": ["code"]}
++        fmt = {"type": "json_schema", "json_schema": {"name": "echo", "strict": True, "schema": schema}}
++        return json.loads(chat([user("Return JSON with code " + code)], response_format=fmt)["content"]) == {"code": code}
++
++    if feature == "context" and 16 <= context <= 2**21:
++        res = send("/v1/completions", dict(model=model, repeat_token=42, count=context - 1,
++                                           add_special_tokens=False, max_tokens=1, temperature=0, top_p=1, seed=20261224))
++        return (res["usage"]["prompt_tokens"] == context - 1 and res["usage"]["completion_tokens"] == 1
++                and bool(res["choices"]))
++
++    if feature == "completions":
++        res = send("/v1/completions", {
++            "model": model,
++            "prompt": f"Repeat this token once: {code}\nAnswer:",
++            "temperature": 0,
++            "top_p": 1,
++            "seed": 20261224,
++            "max_tokens": 16,
++        })
++        usage = res.get("usage") or {}
++        return bool(res.get("choices")) and (usage.get("prompt_tokens") or 0) > 0
++
++    if feature == "cached_tokens":
++        shared = "\n".join(f"compliance-cache-{code}-line-{i:03d}: alpha beta gamma delta" for i in range(180))
++        first = send("/v1/chat/completions", {
++            "model": model,
++            "messages": [user(shared + "\nReply OK.")],
++            "max_tokens": 16,
++            **ctrl(False),
++        })
++        second = send("/v1/chat/completions", {
++            "model": model,
++            "messages": [user(shared + "\nReply DONE.")],
++            "max_tokens": 16,
++            **ctrl(False),
++        })
++        u1 = first.get("usage") or {}
++        u2 = second.get("usage") or {}
++        d1 = u1.get("prompt_tokens_details") or {}
++        d2 = u2.get("prompt_tokens_details") or {}
++        c1 = d1.get("cached_tokens", u1.get("cached_tokens"))
++        c2 = d2.get("cached_tokens", u2.get("cached_tokens"))
++        return isinstance(c1, int) and isinstance(c2, int) and c2 > 0
++
++    return False
++
++
++def run_compliance(client, model, context_limit, features, base="", key="", effort="low", portable=False):
++    """Run all scored API & model-feature compliance checks with explicit request controls."""
++    nonce = secrets.token_hex(16)
++    checks = {}
++    records = {}
++    t0 = time.monotonic()
++    base_url = base or getattr(client, "base_url", "")
++    api_key = key or getattr(client, "api_key", "")
++
++    for feature in features:
++        calls = records[feature] = []
++
++        def send(path, request):
++            rec = {"path": path, "request": request}
++            calls.append(rec)
++            payload = dict(request)
++            if "repeat_token" in payload:
++                payload["prompt"] = [payload.pop("repeat_token")] * payload.pop("count")
++            rec["response"] = client.json(path, payload)
++            return rec["response"]
++
++        try:
++            ok = bool(_probe_feature(feature, model, nonce, context_limit or 0, send, base_url, api_key, effort, portable))
++        except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError, RuntimeError) as exc:
++            if calls:
++                calls[-1]["error"] = type(exc).__name__
++            ok = False
++        checks[feature] = ok
++
++    passed = sum(1 for v in checks.values() if v)
++    total = len(checks)
++    summary = {
++        "passed": passed,
++        "total": total,
++        "pass_rate": round(passed / total, 4) if total else 0.0,
++        "checks": checks,
++        "context_tested": context_limit,
++        "wall_s": round(time.monotonic() - t0, 2),
++    }
++    return summary, {"summary": summary, "nonce": nonce, "records": records}
+diff --git a/lanes/concurrency/__init__.py b/lanes/concurrency/__init__.py
+new file mode 100644
+index 0000000..ce2b670
+--- /dev/null
++++ b/lanes/concurrency/__init__.py
+@@ -0,0 +1,5 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Concurrency & Throughput lanes: high-concurrency 32/64 multi-turn long sessions."""
++from lanes.concurrency.sessions import run_sessions
++
++__all__ = ["run_sessions"]
+diff --git a/lanes/concurrency/sessions.py b/lanes/concurrency/sessions.py
+new file mode 100644
+index 0000000..4a2ef1e
+--- /dev/null
++++ b/lanes/concurrency/sessions.py
+@@ -0,0 +1,208 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""High-concurrency multi-turn long-context sessions benchmark (32 and 64 concurrent sessions)."""
++import concurrent.futures
++import json
++import random
++from statistics import median
++import threading
++import time
++import urllib.error
++import urllib.request
++
++from lanes.smoothness.pacing import jains_fairness, summarise_itl
++from lanes.controls import chat_params
++
++
++def _percentile(values, pct):
++    if not values:
++        return None
++    s = sorted(values)
++    idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
++    return s[idx]
++
++
++def _stream_chat(base, model, key, payload, timeout=900):
++    headers = {"Content-Type": "application/json"}
++    if key:
++        headers["Authorization"] = "Bearer " + key
++    req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(payload).encode("utf-8"), headers=headers)
++    t0 = time.monotonic()
++    first = None
++    times = []
++    chunks = []
++    usage = {}
++    finish_reason = None
++    with urllib.request.urlopen(req, timeout=timeout) as resp:
++        for raw in resp:
++            if not raw.startswith(b"data:"):
++                continue
++            val = raw[5:].strip()
++            if val == b"[DONE]":
++                break
++            obj = json.loads(val)
++            if obj.get("error"):
++                raise RuntimeError(str(obj["error"])[:200])
++            if obj.get("usage"):
++                usage = obj["usage"]
++            for choice in obj.get("choices", []):
++                delta = choice.get("delta") or {}
++                txt = delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or ""
++                if txt:
++                    now = time.monotonic()
++                    if first is None:
++                        first = now - t0
++                    times.append(now)
++                    if delta.get("content"):
++                        chunks.append(delta["content"])
++                if choice.get("finish_reason"):
++                    finish_reason = choice["finish_reason"]
++    elapsed = time.monotonic() - t0
++    gaps = [b - a for a, b in zip(times, times[1:])]
++    comp = usage.get("completion_tokens") or 0
++    decode_s = max(elapsed - (first or 0.0), 1e-6)
++    return {
++        "content": "".join(chunks),
++        "ttft_s": first,
++        "wall_s": elapsed,
++        "finish_reason": finish_reason,
++        "prompt_tokens": usage.get("prompt_tokens"),
++        "completion_tokens": comp,
++        "decode_tokens_s": round(comp / decode_s, 2) if comp else 0.0,
++        "gaps_s": gaps,
++        "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
++    }
++
++
++def _session_context(seed, session_id, target_tokens):
++    rng = random.Random(seed + session_id * 997)
++    lines = max(32, target_tokens // 14)
++    body = "\n".join(
++        f"sess-{session_id:03d}-row-{i:04d}: metric={rng.randint(1000, 9999)} zone=Z{i % 17} status=ok"
++        for i in range(lines)
++    )
++    return f"Session {session_id} dossier:\n{body}"
++
++
++def run_sessions(base, model, key, effort, settings, portable=False):
++    """Run 32 and 64 concurrent multi-turn long-context sessions."""
++    levels = [int(x) for x in settings["levels"]]
++    target_tokens = int(settings.get("prompt_tokens_target", 4096))
++    turns = int(settings.get("turns", 2))
++    output_tokens = int(settings.get("output", 256))
++    rounds = int(settings.get("rounds", 2))
++    seed = int(settings.get("seed", 20261224))
++    timeout = int(settings.get("timeout_s", 900))
++
++    summary = {}
++    raw = {"levels": {}}
++
++    for level in levels:
++        round_rows = []
++        for r_idx in range(rounds):
++            barrier = threading.Barrier(level)
++
++            def run_one(s_idx):
++                ctx = _session_context(seed + r_idx * 100000, s_idx, target_tokens)
++                messages = [{
++                    "role": "user",
++                    "content": (
++                        f"{ctx}\n\nSummarize the key metrics for session {s_idx} as a concise numbered list."
++                    ),
++                }]
++                turn_ttfts = []
++                turn_gaps = []
++                turn_rates = []
++                total_comp = 0
++                ok = True
++                err = None
++                t_session = time.monotonic()
++                barrier.wait()
++                for t_idx in range(turns):
++                    body = {
++                        "model": model,
++                        "messages": messages,
++                        "max_tokens": output_tokens,
++                        "stream": True,
++                        "stream_options": {"include_usage": True},
++                        **chat_params(thinking=False, effort=effort, temperature=0, top_p=1,
++                                      seed=seed + s_idx + t_idx, portable=portable),
++                    }
++                    try:
++                        res = _stream_chat(base, model, key, body, timeout=timeout)
++                        if res["ttft_s"] is not None:
++                            turn_ttfts.append(res["ttft_s"])
++                        turn_gaps.extend(res["gaps_s"])
++                        if res["decode_tokens_s"] > 0:
++                            turn_rates.append(res["decode_tokens_s"])
++                        total_comp += res["completion_tokens"]
++                        if res["completion_tokens"] <= 0 or res["finish_reason"] not in ("stop", "length"):
++                            ok = False
++                            break
++                        messages.append({"role": "assistant", "content": res["content"] or "Summary recorded."})
++                        messages.append({
++                            "role": "user",
++                            "content": f"Turn {t_idx + 2}: list three anomalies or highlights from session {s_idx}.",
++                        })
++                    except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++                        ok = False
++                        err = str(exc)[:200]
++                        break
++                return {
++                    "session": s_idx,
++                    "complete": ok,
++                    "completion_tokens": total_comp,
++                    "decode_tokens_s": round(median(turn_rates), 2) if turn_rates else 0.0,
++                    "ttfts_s": [round(x, 3) for x in turn_ttfts],
++                    "_gaps_s": turn_gaps,
++                    **summarise_itl(turn_gaps),
++                    "wall_s": round(time.monotonic() - t_session, 3),
++                    "error": err,
++                }
++
++            t0 = time.monotonic()
++            with concurrent.futures.ThreadPoolExecutor(max_workers=level) as pool:
++                sessions = list(pool.map(run_one, range(level)))
++            wall = time.monotonic() - t0
++            completed = sum(1 for s in sessions if s["complete"])
++            comp_tokens = sum(s["completion_tokens"] for s in sessions)
++            all_ttfts = [t for s in sessions for t in s["ttfts_s"]]
++            all_gaps = [g for s in sessions for g in s["_gaps_s"]]
++            stream_rates = [s["decode_tokens_s"] for s in sessions if s["complete"] and s["decode_tokens_s"] > 0]
++            clean_sessions = [{k: v for k, v in s.items() if k != "_gaps_s"} for s in sessions]
++            round_rows.append({
++                "round": r_idx + 1,
++                "wall_s": round(wall, 3),
++                "completed_sessions": completed,
++                "total_sessions": level,
++                "completion_rate": round(completed / level, 4) if level else 0.0,
++                "completion_tokens": comp_tokens,
++                "aggregate_tokens_s": round(comp_tokens / max(wall, 1e-6), 2),
++                "ttft_p50_s": round(_percentile(all_ttfts, 50), 3) if all_ttfts else None,
++                "ttft_p95_s": round(_percentile(all_ttfts, 95), 3) if all_ttfts else None,
++                **summarise_itl(all_gaps),
++                "fairness": jains_fairness(stream_rates),
++                "sessions": clean_sessions,
++            })
++
++        key_s = str(level)
++        raw["levels"][key_s] = round_rows
++        med_opt = lambda field, digits=2: (
++            round(median(r[field] for r in round_rows if r.get(field) is not None), digits)
++            if any(r.get(field) is not None for r in round_rows) else None
++        )
++        summary[key_s] = {
++            "aggregate_tokens_s": round(median(r["aggregate_tokens_s"] for r in round_rows), 2),
++            "completion_rate": round(median(r["completion_rate"] for r in round_rows), 4),
++            "ttft_p50_s": med_opt("ttft_p50_s", 3),
++            "ttft_p95_s": med_opt("ttft_p95_s", 3),
++            "itl_p50_ms": med_opt("itl_p50_ms", 2),
++            "itl_p95_ms": med_opt("itl_p95_ms", 2),
++            "itl_p99_ms": med_opt("itl_p99_ms", 2),
++            "max_gap_s": med_opt("max_gap_s", 4),
++            "jitter_ratio": med_opt("jitter_ratio", 2),
++            "smooth_share": med_opt("smooth_share", 4),
++            "fairness": med_opt("fairness", 4),
++            "wall_s": round(median(r["wall_s"] for r in round_rows), 2),
++        }
++    raw["summary"] = summary
++    return summary, raw
+diff --git a/lanes/context/__init__.py b/lanes/context/__init__.py
+new file mode 100644
+index 0000000..2d4b751
+--- /dev/null
++++ b/lanes/context/__init__.py
+@@ -0,0 +1,6 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Long Context & KV Cache lanes: 16K–1M 2-hop needles and >25M multi-session KV retention."""
++from lanes.context.kv_retention import run_kv_retention
++from lanes.context.needles import grade_answer, run_needles
++
++__all__ = ["grade_answer", "run_kv_retention", "run_needles"]
+diff --git a/lanes/context/kv_retention.py b/lanes/context/kv_retention.py
+new file mode 100644
+index 0000000..7206713
+--- /dev/null
++++ b/lanes/context/kv_retention.py
+@@ -0,0 +1,186 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Multi-session KV cache retention & NVMe offload benchmark (working set >25M tokens + exact replay parity)."""
++import concurrent.futures
++import hashlib
++import json
++import random
++from statistics import median
++import time
++import urllib.error
++import urllib.request
++
++from lanes.controls import chat_params
++
++
++def _make_session_prefix(seed, session_idx, target_tokens):
++    rng = random.Random(seed + session_idx * 4099)
++    lines = max(32, target_tokens // 14)
++    rows = "\n".join(
++        f"kv-doc-{session_idx:03d}-line-{i:05d}: val={rng.randint(100000, 999999)} tag=T{i % 29}"
++        for i in range(lines)
++    )
++    return f"Archive document {session_idx:03d} (seed {seed}):\n{rows}"
++
++
++def _send_turn(base, model, key, prompt, max_tokens, seed, effort, portable, timeout=3600):
++    body = {
++        "model": model,
++        "messages": [{"role": "user", "content": prompt}],
++        "max_tokens": max_tokens,
++        "stream": True,
++        "stream_options": {"include_usage": True},
++        **chat_params(thinking=False, effort=effort, temperature=0, top_p=1, seed=seed, portable=portable),
++    }
++    headers = {"Content-Type": "application/json"}
++    if key:
++        headers["Authorization"] = "Bearer " + key
++    req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(body).encode("utf-8"), headers=headers)
++    t0 = time.monotonic()
++    ttft = None
++    usage = {}
++    chunks = []
++    with urllib.request.urlopen(req, timeout=timeout) as resp:
++        for raw in resp:
++            if not raw.startswith(b"data:"):
++                continue
++            val = raw[5:].strip()
++            if val == b"[DONE]":
++                break
++            obj = json.loads(val)
++            if obj.get("error"):
++                raise RuntimeError(str(obj["error"])[:200])
++            if obj.get("usage"):
++                usage = obj["usage"]
++            for choice in obj.get("choices", []):
++                delta = choice.get("delta") or {}
++                txt = delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or ""
++                if txt and ttft is None:
++                    ttft = time.monotonic() - t0
++                if delta.get("content"):
++                    chunks.append(delta["content"])
++    wall = time.monotonic() - t0
++    content = "".join(chunks)
++    details = usage.get("prompt_tokens_details") or {}
++    cached = details.get("cached_tokens")
++    if cached is None:
++        cached = usage.get("cached_tokens")
++    return {
++        "ttft_s": round(ttft if ttft is not None else wall, 4),
++        "wall_s": round(wall, 3),
++        "prompt_tokens": usage.get("prompt_tokens"),
++        "cached_tokens": cached,
++        "completion_tokens": usage.get("completion_tokens"),
++        "output_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest() if content else None,
++    }
++
++
++def run_kv_retention(base, model, key, context_limit, effort, settings, portable=False):
++    """Warm N distinct long sessions (>25M tokens default), then replay earliest sessions for KV hit rate & exact parity."""
++    session_tokens = int(settings.get("session_tokens", 131072))
++    max_tokens = int(settings.get("output", 64))
++    if context_limit and session_tokens + max_tokens + 128 > context_limit:
++        summary = {"skip": f"session depth {session_tokens} exceeds context limit {context_limit}"}
++        return summary, {"summary": summary, "warm": [], "replay": []}
++
++    n_sessions = int(settings.get("sessions", 192))
++    n_replay = min(n_sessions, int(settings.get("replay_sessions", 8)))
++    warm_concurrency = max(1, int(settings.get("warm_concurrency", 4)))
++    verify_exact = bool(settings.get("verify_exact_replay", True))
++    seed = int(settings.get("seed", 20261224))
++    timeout = int(settings.get("timeout_s", 3600))
++
++    prompts_saved = {}
++    warm_rows = []
++    replay_rows = []
++    t0 = time.monotonic()
++
++    def _warm_one(idx, out_tokens):
++        prefix = _make_session_prefix(seed, idx, session_tokens)
++        prompt = f"{prefix}\n\nAcknowledge receipt of archive document {idx:03d} in one short line."
++        if idx < n_replay:
++            prompts_saved[idx] = prompt
++        try:
++            res = _send_turn(base, model, key, prompt, out_tokens, seed + idx, effort, portable, timeout=timeout)
++            err = None
++        except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++            res = {"ttft_s": None, "wall_s": None, "prompt_tokens": None, "cached_tokens": None,
++                   "completion_tokens": None, "output_sha256": None}
++            err = str(exc)[:200]
++        return {"session": idx, **res, "error": err}
++
++    # Phase 1a: Warm the first n_replay baseline sessions serially with full output for clean cold TTFT & SHA-256.
++    for idx in range(n_replay):
++        warm_rows.append(_warm_one(idx, max_tokens))
++
++    # Phase 1b: Warm the remaining eviction-filler sessions concurrently with max_tokens=1 to fill the >25M working set.
++    filler_indices = list(range(n_replay, n_sessions))
++    if filler_indices:
++        if warm_concurrency > 1:
++            with concurrent.futures.ThreadPoolExecutor(max_workers=min(warm_concurrency, len(filler_indices))) as pool:
++                warm_rows.extend(pool.map(lambda i: _warm_one(i, 1), filler_indices))
++        else:
++            for idx in filler_indices:
++                warm_rows.append(_warm_one(idx, 1))
++
++    # Phase 2: Replay the exact earliest prompts to test NVMe/KV retention AND cold-vs-replay output parity.
++    hit_ratios = []
++    speedups = []
++    replay_ttfts = []
++    exact_matches = 0
++    cold_ttfts = [r["ttft_s"] for r in warm_rows[:n_replay] if r.get("ttft_s")]
++
++    for idx in range(n_replay):
++        prompt = prompts_saved[idx]
++        try:
++            res = _send_turn(base, model, key, prompt, max_tokens, seed + idx, effort, portable, timeout=timeout)
++            err = None
++        except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++            res = {"ttft_s": None, "wall_s": None, "prompt_tokens": None, "cached_tokens": None,
++                   "completion_tokens": None, "output_sha256": None}
++            err = str(exc)[:200]
++        pt = res.get("prompt_tokens")
++        ct = res.get("cached_tokens")
++        hit_ratio = (ct / pt) if isinstance(pt, int) and pt > 0 and isinstance(ct, int) else None
++        if hit_ratio is not None:
++            hit_ratios.append(min(1.0, max(0.0, hit_ratio)))
++        cold_t = warm_rows[idx].get("ttft_s")
++        rep_t = res.get("ttft_s")
++        if rep_t is not None:
++            replay_ttfts.append(rep_t)
++        speedup = (cold_t / max(rep_t, 0.001)) if (cold_t and rep_t) else None
++        if speedup is not None:
++            speedups.append(speedup)
++        cold_sha = warm_rows[idx].get("output_sha256")
++        rep_sha = res.get("output_sha256")
++        cache_hit_verified = bool(hit_ratio is not None and hit_ratio > 0.5)
++        exact_ok = bool(verify_exact and cache_hit_verified and cold_sha and rep_sha and cold_sha == rep_sha)
++        if exact_ok:
++            exact_matches += 1
++        replay_rows.append({
++            "session": idx,
++            **res,
++            "cold_ttft_s": cold_t,
++            "cold_output_sha256": cold_sha,
++            "cache_hit_verified": cache_hit_verified,
++            "exact_replay": exact_ok,
++            "hit_ratio": round(hit_ratio, 4) if hit_ratio is not None else None,
++            "speedup": round(speedup, 2) if speedup is not None else None,
++            "error": err,
++        })
++
++    working_set_tokens = sum(r["prompt_tokens"] for r in warm_rows if isinstance(r.get("prompt_tokens"), int))
++    summary = {
++        "sessions": n_sessions,
++        "session_tokens": session_tokens,
++        "replay_sessions": n_replay,
++        "working_set_tokens": working_set_tokens or n_sessions * session_tokens,
++        "cache_hit_rate": round(median(hit_ratios), 4) if hit_ratios else None,
++        "cold_ttft_median_s": round(median(cold_ttfts), 3) if cold_ttfts else None,
++        "replay_ttft_median_s": round(median(replay_ttfts), 3) if replay_ttfts else None,
++        "replay_speedup_median": round(median(speedups), 2) if speedups else None,
++        "exact_replay_passed": exact_matches if verify_exact else None,
++        "exact_replay_rate": round(exact_matches / n_replay, 4) if (verify_exact and n_replay) else None,
++        "cache_counters_reported": len(hit_ratios) == n_replay,
++        "wall_s": round(time.monotonic() - t0, 2),
++    }
++    return summary, {"summary": summary, "warm": warm_rows, "replay": replay_rows}
+diff --git a/needles.py b/lanes/context/needles.py
+similarity index 96%
+rename from needles.py
+rename to lanes/context/needles.py
+index 02f5b3a..0ed26f7 100644
+--- a/needles.py
++++ b/lanes/context/needles.py
+@@ -8,6 +8,8 @@ import time
+ import urllib.error
+ import urllib.request
+ 
++from lanes.controls import chat_params
++
+ 
+ def _unique_tokens(rng, count, prefix, lo, hi, width):
+     seen = set()
+@@ -58,18 +60,14 @@ def grade_answer(content, expected):
+     return got == expected, got
+ 
+ 
+-def _ask(base, model, key, prompt, effort, max_tokens, seed, timeout=900):
++def _ask(base, model, key, prompt, effort, max_tokens, seed, timeout=900, portable=False):
+     body = {
+         "model": model,
+         "messages": [{"role": "user", "content": prompt}],
+-        "temperature": 0,
+-        "top_p": 1,
+-        "seed": seed,
+         "max_tokens": max_tokens,
+         "stream": False,
++        **chat_params(thinking=True, effort=effort, temperature=0, top_p=1, seed=seed, portable=portable),
+     }
+-    if effort != "default":
+-        body["reasoning_effort"] = effort
+     headers = {"Content-Type": "application/json"}
+     if key:
+         headers["Authorization"] = "Bearer " + key
+@@ -101,7 +99,7 @@ def _ask(base, model, key, prompt, effort, max_tokens, seed, timeout=900):
+     }
+ 
+ 
+-def run_needles(base, model, key, context_limit, effort, settings):
++def run_needles(base, model, key, context_limit, effort, settings, portable=False):
+     seed = int(settings["seed"])
+     tables_per_depth = int(settings["tables_per_depth"])
+     queries_per_table = int(settings["queries_per_table"])
+@@ -141,7 +139,7 @@ def run_needles(base, model, key, context_limit, effort, settings):
+                 )
+                 t0 = time.monotonic()
+                 try:
+-                    resp = _ask(base, model, key, prompt, effort, max_tokens, seed, timeout=timeout)
++                    resp = _ask(base, model, key, prompt, effort, max_tokens, seed, timeout=timeout, portable=portable)
+                     passed, got = grade_answer(resp["content"], expected)
+                     err = None
+                 except (OSError, ValueError, KeyError, IndexError, RuntimeError, urllib.error.URLError) as exc:
+diff --git a/lanes/controls.py b/lanes/controls.py
+new file mode 100644
+index 0000000..6295fee
+--- /dev/null
++++ b/lanes/controls.py
+@@ -0,0 +1,61 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Canonical request parameter builders so every lane sets explicit reasoning, thinking, and sampling controls.
++
++Never omit temperature, top_p, penalties, seed, or thinking/reasoning switches and let different
++inference servers fall back to incompatible defaults.
++"""
++
++VALID_EFFORTS = ("low", "medium", "high", "xhigh", "default")
++
++
++def chat_params(
++    *,
++    thinking: bool,
++    effort: str = "low",
++    temperature: float = 0.0,
++    top_p: float = 1.0,
++    seed: int = 20261224,
++    portable: bool = False,
++) -> dict:
++    """Return explicit sampling, thinking, and reasoning_effort fields for /v1/chat/completions.
++
++    - When ``thinking=True``: explicitly enables thinking (both ``thinking`` and ``enable_thinking``
++      in ``chat_template_kwargs`` unless ``portable=True``) and sets ``reasoning_effort`` when not
++      ``default``.
++    - When ``thinking=False``: explicitly disables thinking (both ``thinking: False`` and
++      ``enable_thinking: False`` in ``chat_template_kwargs`` unless ``portable=True``) and omits
++      ``reasoning_effort`` so no server re-enables thinking from a conflicting effort flag.
++    """
++    params = {
++        "temperature": temperature,
++        "top_p": top_p,
++        "presence_penalty": 0.0,
++        "frequency_penalty": 0.0,
++        "seed": int(seed),
++    }
++    if thinking:
++        if effort and effort != "default":
++            params["reasoning_effort"] = effort
++        if not portable:
++            params["chat_template_kwargs"] = {"thinking": True, "enable_thinking": True}
++    else:
++        if not portable:
++            params["chat_template_kwargs"] = {"thinking": False, "enable_thinking": False}
++        elif effort and effort != "default":
++            # In chat-only portable mode without chat_template_kwargs, still pin effort explicitly
++            # so servers cannot silently default to max/high reasoning.
++            params["reasoning_effort"] = effort
++    return params
++
++
++def rigmark_extra_body(effort: str = "low", portable: bool = False) -> dict:
++    """Extra body for RigMark decode and concurrency lanes (RigMark already fixes temperature/top_p/seed)."""
++    extra = {
++        "presence_penalty": 0.0,
++        "frequency_penalty": 0.0,
++    }
++    if effort and effort != "default":
++        extra["reasoning_effort"] = effort
++    if not portable:
++        extra["chat_template_kwargs"] = {"thinking": True, "enable_thinking": True}
++    return extra
+diff --git a/lanes/correctness/__init__.py b/lanes/correctness/__init__.py
+new file mode 100644
+index 0000000..bf2175e
+--- /dev/null
++++ b/lanes/correctness/__init__.py
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Correctness & Fidelity lanes: prompt NLL, batch/prefix invariance, and stock sampling."""
++from lanes.correctness.determinism import run_determinism
++from lanes.correctness.fidelity import measure_fidelity
++from lanes.correctness.sampling import run_sampling
++
++__all__ = ["measure_fidelity", "run_determinism", "run_sampling"]
+diff --git a/lanes/correctness/determinism.py b/lanes/correctness/determinism.py
+new file mode 100644
+index 0000000..0b5fd92
+--- /dev/null
++++ b/lanes/correctness/determinism.py
+@@ -0,0 +1,329 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Batch-invariance, temp=0 determinism, and cold-vs-prefix-cached continuation invariance benchmark."""
++import concurrent.futures
++import hashlib
++import json
++import random
++import threading
++import time
++import urllib.error
++import urllib.request
++
++from lanes.controls import chat_params
++
++PROBES = (
++    "Write a concise Python function implementing a thread-safe LRU cache with get and put.",
++    "Explain step-by-step how Raft elects a leader and handles split votes in 120 words.",
++    "Output a valid JSON object listing five European capitals with their rivers and populations.",
++    "Write a short C function to compute CRC32 over a byte buffer without lookup tables.",
++)
++
++
++def _complete(base, model, key, prompt, max_tokens, seed, effort, portable=False, timeout=600):
++    body = {
++        "model": model,
++        "messages": [{"role": "user", "content": prompt}],
++        "max_tokens": max_tokens,
++        "stream": False,
++        **chat_params(thinking=True, effort=effort, temperature=0, top_p=1, seed=seed, portable=portable),
++    }
++    headers = {"Content-Type": "application/json"}
++    if key:
++        headers["Authorization"] = "Bearer " + key
++    req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(body).encode("utf-8"), headers=headers)
++    t0 = time.monotonic()
++    with urllib.request.urlopen(req, timeout=timeout) as resp:
++        data = json.loads(resp.read().decode("utf-8"))
++    elapsed = time.monotonic() - t0
++    if isinstance(data, dict) and data.get("error"):
++        raise RuntimeError(str(data["error"])[:200])
++    choice = data["choices"][0]
++    msg = choice.get("message") or {}
++    reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
++    text = reasoning + "\n---\n" + (msg.get("content") or "")
++    usage = data.get("usage") or {}
++    details = usage.get("prompt_tokens_details") or {}
++    return {
++        "content": msg.get("content") or "",
++        "reasoning": reasoning,
++        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
++        "finish_reason": choice.get("finish_reason"),
++        "prompt_tokens": usage.get("prompt_tokens"),
++        "cached_tokens": details.get("cached_tokens", usage.get("cached_tokens")),
++        "completion_tokens": usage.get("completion_tokens"),
++        "wall_s": round(elapsed, 3),
++    }
++
++
++def _build_prefix(seed, idx, target_tokens):
++    rng = random.Random(seed + idx * 7919)
++    lines = max(32, target_tokens // 14)
++    body = "\n".join(
++        f"det-prefix-{idx}-{i:05d}: metric={rng.randint(1000, 9999)} shard=S{i % 13} state=active"
++        for i in range(lines)
++    )
++    return f"Deterministic reference corpus {idx} (seed {seed}):\n{body}\n"
++
++
++def _build_tail(seed, idx, target_tokens):
++    rng = random.Random(seed + idx * 104729)
++    lines = max(16, target_tokens // 14)
++    body = "\n".join(
++        f"det-tail-{idx}-{i:05d}: delta={rng.randint(10000, 99999)} bucket=B{i % 17} flag=ok"
++        for i in range(lines)
++    )
++    return f"Continuation addendum {idx}:\n{body}\n"
++
++
++def run_determinism(base, model, key, effort, settings, portable=False):
++    """Compare temp=0 outputs: solo vs solo repeat, solo vs busy batch (short + long cold prefill),
++    and cold vs full- and partial-prefix cached continuations."""
++    n_prompts = min(int(settings.get("prompts", 4)), len(PROBES))
++    n_long_batch = max(0, min(int(settings.get("long_batch_prompts", min(2, n_prompts))), len(PROBES)))
++    long_batch_tokens = int(settings.get("long_batch_tokens", 6144))
++    batch_size = max(n_prompts + n_long_batch, int(settings.get("batch_size", 16)))
++    prefix_tokens = int(settings.get("prefix_tokens", 12288))
++    partial_tail_tokens = int(settings.get("partial_tail_tokens", 2048))
++    max_tokens = int(settings.get("max_tokens", 1024))
++    seed = int(settings.get("seed", 20261224))
++    timeout = int(settings.get("timeout_s", 600))
++
++    prompts = list(PROBES[:n_prompts])
++    long_batch_prompts = [
++        f"{_build_prefix(seed + 30000, idx, long_batch_tokens)}\n"
++        f"Batch prefill task {idx}: using the corpus above, answer concisely: {PROBES[idx]}"
++        for idx in range(n_long_batch)
++    ]
++    solo_a = []
++    solo_b = []
++    t0 = time.monotonic()
++
++    # 1. Solo baseline (c=1) for short probes
++    for idx, prompt in enumerate(prompts):
++        solo_a.append(_complete(base, model, key, prompt, max_tokens, seed + idx, effort, portable=portable, timeout=timeout))
++
++    # 2. Solo repeat (c=1) — checks run-to-run determinism and catches temp=0 clamping
++    for idx, prompt in enumerate(prompts):
++        solo_b.append(_complete(base, model, key, prompt, max_tokens, seed + idx, effort, portable=portable, timeout=timeout))
++
++    # 3. Embedded in busy mixed batch (c=batch_size: short probes + fresh cold long-prefill probes + varied fillers)
++    barrier = threading.Barrier(batch_size)
++
++    def batch_worker(slot):
++        if slot < n_prompts:
++            kind = "short_probe"
++            probe_idx = slot
++            prompt = prompts[probe_idx]
++            s = seed + probe_idx
++            mt = max_tokens
++        elif slot < n_prompts + n_long_batch:
++            kind = "long_probe"
++            probe_idx = slot - n_prompts
++            prompt = long_batch_prompts[probe_idx]
++            s = seed + 500 + probe_idx
++            mt = max_tokens
++        else:
++            kind = "filler"
++            probe_idx = None
++            pad = " ".join(f"item-{slot}-{j}" for j in range(40 * (1 + (slot % 4))))
++            prompt = f"Background traffic {slot}: {pad}\nSummarize the numbered items above briefly."
++            s = seed + 1000 + slot
++            mt = max_tokens + (slot % 3) * 32
++        barrier.wait()
++        try:
++            res = _complete(base, model, key, prompt, mt, s, effort, portable=portable, timeout=timeout)
++            return {"slot": slot, "kind": kind, "probe_idx": probe_idx, "result": res, "error": None}
++        except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++            return {"slot": slot, "kind": kind, "probe_idx": probe_idx, "result": None, "error": str(exc)[:200]}
++
++    with concurrent.futures.ThreadPoolExecutor(max_workers=batch_size) as pool:
++        batch_rows = list(pool.map(batch_worker, range(batch_size)))
++
++    batched_short = {row["probe_idx"]: row for row in batch_rows if row["kind"] == "short_probe"}
++    batched_long = {row["probe_idx"]: row for row in batch_rows if row["kind"] == "long_probe"}
++
++    # 3b. Solo baseline for the long-prefill probes (launched cold in step 3, compared against c=1 here)
++    long_batch_cases = []
++    long_batch_matches = 0
++    for idx, prompt in enumerate(long_batch_prompts):
++        b_row = batched_long.get(idx) or {}
++        b_res = b_row.get("result")
++        try:
++            s_res = _complete(base, model, key, prompt, max_tokens, seed + 500 + idx, effort, portable=portable, timeout=timeout)
++            s_err = None
++        except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++            s_res = None
++            s_err = str(exc)[:200]
++        b_ct = b_res["cached_tokens"] if b_res else None
++        cold_in_batch = bool(b_res and (b_ct is None or b_ct == 0))
++        has_out = bool(s_res and (s_res["content"] or s_res["reasoning"]))
++        lb_ok = bool(b_res and s_res and has_out and cold_in_batch and b_res["sha256"] == s_res["sha256"])
++        if lb_ok:
++            long_batch_matches += 1
++        long_batch_cases.append({
++            "probe_index": idx,
++            "batch_sha256": b_res["sha256"] if b_res else None,
++            "solo_sha256": s_res["sha256"] if s_res else None,
++            "batch_cached_tokens": b_ct,
++            "solo_cached_tokens": s_res["cached_tokens"] if s_res else None,
++            "cold_in_batch": cold_in_batch,
++            "batch_invariant": lb_ok,
++            "batch_error": b_row.get("error"),
++            "solo_error": s_err,
++        })
++
++    # 4a. Cold vs full-prompt prefix-cached continuation invariance (12K prompt)
++    prefix_cases = []
++    full_prefix_matches = 0
++    n_prefix = min(2, n_prompts)
++    for idx in range(n_prefix):
++        prefix_cold = _build_prefix(seed + 50000, idx, prefix_tokens)
++        prompt_target = (
++            f"{prefix_cold}\nFinal task: using the corpus label above, answer concisely: {prompts[idx]}"
++        )
++        try:
++            cold_res = _complete(base, model, key, prompt_target, max_tokens, seed + 200 + idx, effort, portable=portable, timeout=timeout)
++            cached_res = _complete(base, model, key, prompt_target, max_tokens, seed + 200 + idx, effort, portable=portable, timeout=timeout)
++            cold_has_out = bool(cold_res["content"] or cold_res["reasoning"])
++            cold_ct = cold_res["cached_tokens"]
++            rep_ct = cached_res["cached_tokens"]
++            cache_hit_verified = bool(isinstance(rep_ct, int) and rep_ct > 0 and (cold_ct is None or cold_ct == 0))
++            p_ok = bool(cold_has_out and cache_hit_verified and cold_res["sha256"] == cached_res["sha256"])
++            p_err = None if cache_hit_verified else "replay did not report cached_tokens > 0 after cold pass"
++        except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++            cold_res = cached_res = None
++            cache_hit_verified = False
++            p_ok, p_err = False, str(exc)[:200]
++        if p_ok:
++            full_prefix_matches += 1
++        prefix_cases.append({
++            "index": idx,
++            "mode": "full_prefix",
++            "cold_sha256": cold_res["sha256"] if cold_res else None,
++            "cached_sha256": cached_res["sha256"] if cached_res else None,
++            "cold_cached_tokens": cold_res["cached_tokens"] if cold_res else None,
++            "replay_cached_tokens": cached_res["cached_tokens"] if cached_res else None,
++            "cache_hit_verified": cache_hit_verified,
++            "prefix_invariant": p_ok,
++            "error": p_err,
++        })
++
++    # 4b. Partial-prefix cached + uncached chunked tail invariance (warm prefix only, then partial-hit + 2K uncached tail vs full-cached)
++    partial_prefix_cases = []
++    partial_prefix_matches = 0
++    n_partial = min(2, n_prompts)
++    for idx in range(n_partial):
++        shared_prefix = _build_prefix(seed + 80000, idx, prefix_tokens)
++        warmup_prompt = f"{shared_prefix}\n{_build_tail(seed + 90000, idx, 64)}\nAcknowledge receipt in one word."
++        target_tail = _build_tail(seed + 95000, idx, partial_tail_tokens)
++        partial_prompt = (
++            f"{shared_prefix}\n{target_tail}\n"
++            f"Final task: using both the corpus and continuation addendum above, answer concisely: {prompts[idx]}"
++        )
++        try:
++            warm_res = _complete(base, model, key, warmup_prompt, 1, seed + 300 + idx, effort, portable=portable, timeout=timeout)
++            partial_res = _complete(base, model, key, partial_prompt, max_tokens, seed + 400 + idx, effort, portable=portable, timeout=timeout)
++            full_res = _complete(base, model, key, partial_prompt, max_tokens, seed + 400 + idx, effort, portable=portable, timeout=timeout)
++            has_out = bool(partial_res["content"] or partial_res["reasoning"])
++            p_ct = partial_res["cached_tokens"]
++            p_pt = partial_res["prompt_tokens"]
++            f_ct = full_res["cached_tokens"]
++            partial_hit_verified = bool(
++                isinstance(p_ct, int) and p_ct > 0
++                and isinstance(p_pt, int) and p_pt > p_ct
++            )
++            full_hit_verified = bool(isinstance(f_ct, int) and isinstance(p_ct, int) and f_ct > p_ct)
++            cache_hit_verified = partial_hit_verified and full_hit_verified
++            pp_ok = bool(has_out and cache_hit_verified and partial_res["sha256"] == full_res["sha256"])
++            if not partial_hit_verified:
++                pp_err = "partial-prefix pass did not report 0 < cached_tokens < prompt_tokens"
++            elif not full_hit_verified:
++                pp_err = "full-cached replay did not increase cached_tokens beyond partial-prefix pass"
++            else:
++                pp_err = None
++        except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++            warm_res = partial_res = full_res = None
++            partial_hit_verified = full_hit_verified = cache_hit_verified = False
++            pp_ok, pp_err = False, str(exc)[:200]
++        if pp_ok:
++            partial_prefix_matches += 1
++        partial_prefix_cases.append({
++            "index": idx,
++            "mode": "partial_prefix",
++            "warmup_cached_tokens": warm_res["cached_tokens"] if warm_res else None,
++            "partial_prompt_tokens": partial_res["prompt_tokens"] if partial_res else None,
++            "partial_cached_tokens": partial_res["cached_tokens"] if partial_res else None,
++            "full_cached_tokens": full_res["cached_tokens"] if full_res else None,
++            "partial_sha256": partial_res["sha256"] if partial_res else None,
++            "full_sha256": full_res["sha256"] if full_res else None,
++            "partial_hit_verified": partial_hit_verified,
++            "full_hit_verified": full_hit_verified,
++            "cache_hit_verified": cache_hit_verified,
++            "prefix_invariant": pp_ok,
++            "error": pp_err,
++        })
++
++    repeat_matches = 0
++    short_batch_matches = 0
++    cases = []
++    for idx in range(n_prompts):
++        a = solo_a[idx]
++        b = solo_b[idx]
++        c_row = batched_short.get(idx) or {}
++        c = c_row.get("result")
++        has_out = bool(a["content"] or a["reasoning"])
++        rep_ok = bool(has_out and a["sha256"] == b["sha256"])
++        bat_ok = bool(c and has_out and a["sha256"] == c["sha256"])
++        if rep_ok:
++            repeat_matches += 1
++        if bat_ok:
++            short_batch_matches += 1
++        cases.append({
++            "prompt_index": idx,
++            "solo_sha256": a["sha256"],
++            "repeat_sha256": b["sha256"],
++            "batch_sha256": c["sha256"] if c else None,
++            "repeat_exact": rep_ok,
++            "batch_invariant": bat_ok,
++            "batch_error": c_row.get("error"),
++        })
++
++    batch_matches = short_batch_matches + long_batch_matches
++    batch_total = n_prompts + n_long_batch
++    prefix_matches = full_prefix_matches + partial_prefix_matches
++    prefix_total = n_prefix + n_partial
++    all_prefix_verified = (
++        all(pc["cache_hit_verified"] for pc in prefix_cases)
++        and all(pc["cache_hit_verified"] for pc in partial_prefix_cases)
++    ) if (prefix_cases or partial_prefix_cases) else False
++
++    wall = round(time.monotonic() - t0, 2)
++    summary = {
++        "prompts": n_prompts,
++        "batch_size": batch_size,
++        "repeat_exact_passed": repeat_matches,
++        "batch_invariant_passed": batch_matches,
++        "batch_invariant_total": batch_total,
++        "short_batch_invariant_passed": short_batch_matches,
++        "long_batch_invariant_passed": long_batch_matches,
++        "long_batch_invariant_total": n_long_batch,
++        "prefix_invariant_passed": prefix_matches,
++        "prefix_invariant_total": prefix_total,
++        "full_prefix_invariant_passed": full_prefix_matches,
++        "full_prefix_invariant_total": n_prefix,
++        "partial_prefix_invariant_passed": partial_prefix_matches,
++        "partial_prefix_invariant_total": n_partial,
++        "prefix_cache_verified": all_prefix_verified,
++        "repeat_exact_rate": round(repeat_matches / n_prompts, 4) if n_prompts else 0.0,
++        "batch_invariant_rate": round(batch_matches / batch_total, 4) if batch_total else 0.0,
++        "prefix_invariant_rate": round(prefix_matches / prefix_total, 4) if prefix_total else 0.0,
++        "batch_invariant": (batch_matches == batch_total and repeat_matches == n_prompts and prefix_matches == prefix_total),
++        "wall_s": wall,
++    }
++    return summary, {
++        "summary": summary,
++        "cases": cases,
++        "long_batch_cases": long_batch_cases,
++        "prefix_cases": prefix_cases,
++        "partial_prefix_cases": partial_prefix_cases,
++    }
+diff --git a/fidelity.py b/lanes/correctness/fidelity.py
+similarity index 100%
+rename from fidelity.py
+rename to lanes/correctness/fidelity.py
+diff --git a/lanes/correctness/sampling.py b/lanes/correctness/sampling.py
+new file mode 100644
+index 0000000..ddf7ff5
+--- /dev/null
++++ b/lanes/correctness/sampling.py
+@@ -0,0 +1,190 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Lossless stock-sampling benchmark (temp=1.0, top_p=1.0) plus temp=0 enforcement contract check."""
++import concurrent.futures
++import json
++from statistics import median
++import threading
++import time
++import urllib.error
++import urllib.request
++
++from lanes.smoothness.pacing import jains_fairness, summarise_itl
++from lanes.controls import chat_params
++
++DIVERSE_PROMPT = (
++    "Invent a completely new 12-word fictional proverb about stars and ocean tides. "
++    "Return only the proverb."
++)
++DECODE_PROMPT = (
++    "Write a clean, self-contained Python implementation of a lock-free ring buffer "
++    "and a short explanation of memory ordering trade-offs."
++)
++
++
++def _stream_request(base, model, key, body, timeout=900):
++    headers = {"Content-Type": "application/json"}
++    if key:
++        headers["Authorization"] = "Bearer " + key
++    req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(body).encode("utf-8"), headers=headers)
++    t0 = time.monotonic()
++    first = None
++    times = []
++    chunks = []
++    usage = {}
++    finish_reason = None
++    with urllib.request.urlopen(req, timeout=timeout) as resp:
++        for raw in resp:
++            if not raw.startswith(b"data:"):
++                continue
++            val = raw[5:].strip()
++            if val == b"[DONE]":
++                break
++            obj = json.loads(val)
++            if obj.get("error"):
++                raise RuntimeError(str(obj["error"])[:200])
++            if obj.get("usage"):
++                usage = obj["usage"]
++            for choice in obj.get("choices", []):
++                delta = choice.get("delta") or {}
++                txt = delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or ""
++                if txt:
++                    now = time.monotonic()
++                    if first is None:
++                        first = now - t0
++                    times.append(now)
++                if delta.get("content"):
++                    chunks.append(delta["content"])
++                if choice.get("finish_reason"):
++                    finish_reason = choice["finish_reason"]
++    wall = time.monotonic() - t0
++    comp = int(usage.get("completion_tokens") or 0)
++    decode_s = max(wall - (first or 0.0), 1e-6)
++    gaps = [b - a for a, b in zip(times, times[1:])]
++    return {
++        "content": "".join(chunks),
++        "ttft_s": round(first, 4) if first is not None else None,
++        "wall_s": round(wall, 3),
++        "completion_tokens": comp,
++        "tokens_s": round(comp / decode_s, 2) if comp else 0.0,
++        "finish_reason": finish_reason,
++        "gaps_s": gaps,
++        **summarise_itl(gaps),
++    }
++
++
++def _contract_check(base, model, key, temperature, top_p, seed, effort, portable, timeout):
++    """Verify temperature=0 is deterministic (not clamped) and temperature=1.0 genuinely samples."""
++    def ask(temp, tp, s):
++        body = {
++            "model": model,
++            "messages": [{"role": "user", "content": DIVERSE_PROMPT}],
++            "max_tokens": 96,
++            "stream": True,
++            "stream_options": {"include_usage": True},
++            **chat_params(thinking=False, effort=effort, temperature=temp, top_p=tp, seed=s, portable=portable),
++        }
++        return _stream_request(base, model, key, body, timeout=timeout)["content"].strip()
++
++    t0_a = ask(0, 1.0, seed)
++    t0_b = ask(0, 1.0, seed + 17)
++    temp0_honored = bool(t0_a and t0_a == t0_b)
++
++    samples = [ask(temperature, top_p, seed + 100 + i) for i in range(4)]
++    non_empty = [s for s in samples if s]
++    sampled_diverse = len(set(non_empty)) >= 2
++    return {
++        "temp0_honored": temp0_honored,
++        "sampled_diverse": sampled_diverse,
++        "temp0_outputs": [t0_a, t0_b],
++        "sampled_unique": len(set(non_empty)),
++    }
++
++
++def run_sampling(base, model, key, effort, settings, portable=False):
++    """Measure stock-sampling (temp=1.0, top_p=1.0) single-stream & concurrent throughput plus contract check."""
++    temp = float(settings.get("temperature", 1.0))
++    top_p = float(settings.get("top_p", 1.0))
++    seed = int(settings.get("seed", 20261224))
++    decode_runs = int(settings.get("decode_runs", 3))
++    decode_cap = int(settings.get("decode_cap", 1024))
++    levels = [int(x) for x in settings.get("concurrency_levels", [1, 16, 32])]
++    conc_out = int(settings.get("concurrency_output", 256))
++    rounds = int(settings.get("rounds", 2))
++    timeout = int(settings.get("timeout_s", 900))
++
++    t0 = time.monotonic()
++    contract = _contract_check(base, model, key, temp, top_p, seed, effort, portable, timeout)
++
++    # Single-stream stock-sampling decode
++    decode_rows = []
++    for i in range(decode_runs):
++        body = {
++            "model": model,
++            "messages": [{"role": "user", "content": f"Run {i}: {DECODE_PROMPT}"}],
++            "max_tokens": decode_cap,
++            "stream": True,
++            "stream_options": {"include_usage": True},
++            **chat_params(thinking=False, effort=effort, temperature=temp, top_p=top_p, seed=seed + i, portable=portable),
++        }
++        decode_rows.append(_stream_request(base, model, key, body, timeout=timeout))
++
++    # Concurrent stock-sampling throughput
++    conc_summary = {}
++    conc_raw = {}
++    for level in levels:
++        round_aggs = []
++        round_rows = []
++        for r_idx in range(rounds):
++            barrier = threading.Barrier(level)
++
++            def worker(idx):
++                body = {
++                    "model": model,
++                    "messages": [{"role": "user", "content": f"Sampled stream {r_idx}-{idx}: {DECODE_PROMPT}"}],
++                    "max_tokens": conc_out,
++                    "stream": True,
++                    "stream_options": {"include_usage": True},
++                    **chat_params(thinking=False, effort=effort, temperature=temp, top_p=top_p,
++                                  seed=seed + r_idx * 1000 + idx, portable=portable),
++                }
++                barrier.wait()
++                return _stream_request(base, model, key, body, timeout=timeout)
++
++            rt0 = time.monotonic()
++            with concurrent.futures.ThreadPoolExecutor(max_workers=level) as pool:
++                rows = list(pool.map(worker, range(level)))
++            rwall = time.monotonic() - rt0
++            tokens = sum(r["completion_tokens"] for r in rows)
++            agg = round(tokens / max(rwall, 1e-6), 2)
++            rgaps = [g for r in rows for g in r.get("gaps_s", [])]
++            rrates = [r["tokens_s"] for r in rows if r["tokens_s"] > 0]
++            round_aggs.append(agg)
++            round_rows.append({"round": r_idx + 1, "wall_s": round(rwall, 3),
++                               "completion_tokens": tokens, "aggregate_tokens_s": agg,
++                               **summarise_itl(rgaps), "fairness": jains_fairness(rrates)})
++        med_f = lambda field, digits=2: (
++            round(median(r[field] for r in round_rows if r.get(field) is not None), digits)
++            if any(r.get(field) is not None for r in round_rows) else None
++        )
++        conc_summary[str(level)] = {
++            "aggregate_tokens_s": round(median(round_aggs), 2),
++            "itl_p99_ms": med_f("itl_p99_ms", 2),
++            "max_gap_s": med_f("max_gap_s", 4),
++            "fairness": med_f("fairness", 4),
++        }
++        conc_raw[str(level)] = round_rows
++
++    c1_tps = round(median(r["tokens_s"] for r in decode_rows), 2) if decode_rows else None
++    dec_gaps = [g for r in decode_rows for g in r.get("gaps_s", [])]
++    clean_decode = [{k: v for k, v in r.items() if k != "gaps_s"} for r in decode_rows]
++    summary = {
++        "temperature": temp,
++        "top_p": top_p,
++        "temp0_honored": contract["temp0_honored"],
++        "sampled_diverse": contract["sampled_diverse"],
++        "decode_tokens_s": c1_tps,
++        **summarise_itl(dec_gaps),
++        "concurrency": conc_summary,
++        "wall_s": round(time.monotonic() - t0, 2),
++    }
++    return summary, {"summary": summary, "contract": contract, "decode": clean_decode, "concurrency": conc_raw}
+diff --git a/lanes/smoothness/__init__.py b/lanes/smoothness/__init__.py
+new file mode 100644
+index 0000000..598972e
+--- /dev/null
++++ b/lanes/smoothness/__init__.py
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Pacing & Smoothness lanes: Poisson ITL/goodput, 131K prefill stall, and staggered C4."""
++from lanes.smoothness.field_guide import capture
++from lanes.smoothness.pacing import jains_fairness, run_pacing, summarise_itl
++from lanes.smoothness.prefill_stall import run_prefill_stall
++
++__all__ = ["capture", "jains_fairness", "run_pacing", "run_prefill_stall", "summarise_itl"]
+diff --git a/field_guide.py b/lanes/smoothness/field_guide.py
+similarity index 91%
+rename from field_guide.py
+rename to lanes/smoothness/field_guide.py
+index 5c0df7b..9251bf1 100644
+--- a/field_guide.py
++++ b/lanes/smoothness/field_guide.py
+@@ -7,6 +7,8 @@ import threading
+ import time
+ import urllib.request
+ 
++from lanes.controls import chat_params
++
+ TOPICS = ("distributed systems engineering", "surprising facts about the solar system",
+           "deep-ocean science and exploration", "practical robotics and embodied AI")
+ 
+@@ -24,10 +26,11 @@ def capture(base, model, key, salt, settings, portable):
+                   "Start immediately with item 1. Use one short item per line, no introduction, "
+                   "no conclusion, and continue until the response limit.")
+         body = dict(model=model, messages=[{"role": "user", "content": prompt}], stream=True,
+-                    stream_options={"include_usage": True}, temperature=0, top_p=1,
+-                    max_tokens=settings["output"])
++                    stream_options={"include_usage": True}, max_tokens=settings["output"],
++                    **chat_params(thinking=False, effort="low", temperature=0, top_p=1,
++                                  seed=20261224 + index, portable=portable))
+         if not portable:
+-            body.update(ignore_eos=True, chat_template_kwargs={"enable_thinking": False})
++            body["ignore_eos"] = True
+         headers = {"Content-Type": "application/json"}
+         if key:
+             headers["Authorization"] = "Bearer " + key
+@@ -56,7 +59,7 @@ def capture(base, model, key, salt, settings, portable):
+                         row["usage"] = chunk["usage"]
+                     for choice in chunk.get("choices", []):
+                         delta = choice.get("delta", {})
+-                        if delta.get("content") or delta.get("reasoning_content"):
++                        if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning"):
+                             row["events"].append({"s": time.monotonic() - zero,
+                                                   "visible": bool(delta.get("content"))})
+                         if choice.get("finish_reason"):
+diff --git a/lanes/smoothness/pacing.py b/lanes/smoothness/pacing.py
+new file mode 100644
+index 0000000..27ee7e9
+--- /dev/null
++++ b/lanes/smoothness/pacing.py
+@@ -0,0 +1,231 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Interactive pacing & smoothness benchmark: Poisson mixed-arrival ITL, jitter, freeze gaps, and goodput."""
++import concurrent.futures
++import json
++import math
++import random
++from statistics import median
++import time
++import urllib.error
++import urllib.request
++
++from lanes.controls import chat_params
++
++
++def percentile(values, pct):
++    if not values:
++        return None
++    s = sorted(values)
++    idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
++    return s[idx]
++
++
++def summarise_itl(gaps_s, smooth_budget_s=0.050):
++    """Compute inter-token latency (ITL) smoothness metrics from inter-chunk gaps in seconds."""
++    if not gaps_s:
++        return {
++            "itl_p50_ms": None,
++            "itl_p95_ms": None,
++            "itl_p99_ms": None,
++            "max_gap_s": None,
++            "jitter_ratio": None,
++            "smooth_share": None,
++        }
++    p50 = percentile(gaps_s, 50)
++    p95 = percentile(gaps_s, 95)
++    p99 = percentile(gaps_s, 99)
++    mx = max(gaps_s)
++    smooth = sum(1 for g in gaps_s if g <= smooth_budget_s) / len(gaps_s)
++    return {
++        "itl_p50_ms": round(p50 * 1000.0, 2),
++        "itl_p95_ms": round(p95 * 1000.0, 2),
++        "itl_p99_ms": round(p99 * 1000.0, 2),
++        "max_gap_s": round(mx, 4),
++        "jitter_ratio": round(p99 / max(p50, 0.001), 2),
++        "smooth_share": round(smooth, 4),
++    }
++
++
++def jains_fairness(values):
++    """Jain's fairness index in (0, 1]; 1.0 means all streams received equal decode pacing."""
++    pos = [v for v in values if isinstance(v, (int, float)) and v > 0]
++    if not pos:
++        return None
++    s1 = sum(pos)
++    s2 = sum(v * v for v in pos)
++    if s2 <= 0:
++        return None
++    return round((s1 * s1) / (len(pos) * s2), 4)
++
++
++def _make_prompt(seed, idx, is_long, long_tokens):
++    rng = random.Random(seed + idx * 104729)
++    if is_long:
++        lines = max(32, long_tokens // 14)
++        body = "\n".join(
++            f"pace-doc-{idx:04d}-row-{i:04d}: val={rng.randint(1000, 9999)} lane=L{i % 19}"
++            for i in range(lines)
++        )
++        return f"Context packet {idx}:\n{body}\n\nProvide a concise numbered breakdown of the top themes."
++    pad = " ".join(f"topic-{idx}-{j}" for j in range(90))
++    return f"Interactive turn {idx} ({pad}): write a clean numbered checklist of best practices."
++
++
++def _stream_paced_request(base, model, key, prompt, max_tokens, seed, effort, portable, smooth_budget_s=0.050, timeout=600):
++    body = {
++        "model": model,
++        "messages": [{"role": "user", "content": prompt}],
++        "max_tokens": max_tokens,
++        "stream": True,
++        "stream_options": {"include_usage": True},
++        **chat_params(thinking=False, effort=effort, temperature=0, top_p=1, seed=seed, portable=portable),
++    }
++    headers = {"Content-Type": "application/json"}
++    if key:
++        headers["Authorization"] = "Bearer " + key
++    req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(body).encode("utf-8"), headers=headers)
++    t0 = time.monotonic()
++    times = []
++    usage = {}
++    finish_reason = None
++    with urllib.request.urlopen(req, timeout=timeout) as resp:
++        for raw in resp:
++            if not raw.startswith(b"data:"):
++                continue
++            val = raw[5:].strip()
++            if val == b"[DONE]":
++                break
++            obj = json.loads(val)
++            if obj.get("error"):
++                raise RuntimeError(str(obj["error"])[:200])
++            if obj.get("usage"):
++                usage = obj["usage"]
++            for choice in obj.get("choices", []):
++                delta = choice.get("delta") or {}
++                if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning"):
++                    times.append(time.monotonic())
++                if choice.get("finish_reason"):
++                    finish_reason = choice["finish_reason"]
++    wall = time.monotonic() - t0
++    ttft = (times[0] - t0) if times else None
++    gaps = [b - a for a, b in zip(times, times[1:])]
++    comp = int(usage.get("completion_tokens") or 0)
++    decode_s = max(wall - (ttft or 0.0), 1e-6)
++    return {
++        "ttft_s": round(ttft, 4) if ttft is not None else None,
++        "wall_s": round(wall, 3),
++        "completion_tokens": comp,
++        "decode_tokens_s": round(comp / decode_s, 2) if comp else 0.0,
++        "finish_reason": finish_reason,
++        "gaps_s": gaps,
++        **summarise_itl(gaps, smooth_budget_s=smooth_budget_s),
++    }
++
++
++def run_pacing(base, model, key, effort, settings, portable=False):
++    """Run a seeded Poisson mixed-arrival workload to measure interactive pacing, smoothness, and SLO goodput."""
++    seed = int(settings.get("seed", 20261224))
++    rate_rps = float(settings.get("rate_rps", 1.5))
++    warmup_s = float(settings.get("warmup_s", 15.0))
++    duration_s = float(settings.get("duration_s", 120.0))
++    long_share = float(settings.get("long_share", 0.25))
++    long_tokens = int(settings.get("long_tokens", 24576))
++    max_tokens = int(settings.get("output", 256))
++    legacy_ttft = settings.get("slo_ttft_s")
++    slo_short_ttft_s = float(settings.get("slo_short_ttft_s", legacy_ttft if legacy_ttft is not None else 1.0))
++    slo_long_ttft_s = float(settings.get("slo_long_ttft_s", legacy_ttft if legacy_ttft is not None else 3.0))
++    slo_itl_p99_ms = float(settings.get("slo_itl_p99_ms", 60.0))
++    smooth_budget_ms = float(settings.get("smooth_budget_ms", 50.0))
++    smooth_budget_s = smooth_budget_ms / 1000.0
++    timeout = int(settings.get("timeout_s", 600))
++
++    # Build a deterministic Poisson arrival schedule over warmup_s + duration_s.
++    rng = random.Random(seed)
++    total_window = warmup_s + duration_s
++    arrivals = []
++    t = 0.0
++    idx = 0
++    while t < total_window:
++        dt = -math.log(max(1e-9, 1.0 - rng.random())) / max(rate_rps, 1e-6)
++        t += dt
++        if t >= total_window:
++            break
++        arrivals.append((idx, t, rng.random() < long_share, t < warmup_s))
++        idx += 1
++    if not any(not is_w for _, _, _, is_w in arrivals):
++        arrivals.append((idx, warmup_s, False, False))
++
++    start_epoch = time.monotonic()
++
++    def worker(item):
++        req_idx, offset_s, is_long, is_warmup = item
++        wait = (start_epoch + offset_s) - time.monotonic()
++        if wait > 0:
++            time.sleep(wait)
++        prompt = _make_prompt(seed, req_idx, is_long, long_tokens)
++        try:
++            res = _stream_paced_request(
++                base, model, key, prompt, max_tokens, seed + req_idx, effort, portable,
++                smooth_budget_s=smooth_budget_s, timeout=timeout,
++            )
++            complete = bool(res["completion_tokens"] > 0 and res["finish_reason"] in ("stop", "length"))
++            err = None
++        except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++            res = {"ttft_s": None, "wall_s": None, "completion_tokens": 0, "decode_tokens_s": 0.0,
++                   "finish_reason": None, "gaps_s": [], **summarise_itl([], smooth_budget_s=smooth_budget_s)}
++            complete = False
++            err = str(exc)[:200]
++        itl_p99 = res["itl_p99_ms"]
++        ttft_budget = slo_long_ttft_s if is_long else slo_short_ttft_s
++        slo_met = bool(
++            complete
++            and res["ttft_s"] is not None and res["ttft_s"] <= ttft_budget
++            and (itl_p99 is None or itl_p99 <= slo_itl_p99_ms)
++        )
++        return {
++            "request": req_idx,
++            "scheduled_s": round(offset_s, 3),
++            "is_long": is_long,
++            "warmup": is_warmup,
++            "complete": complete,
++            "slo_met": slo_met,
++            "error": err,
++            **{k: v for k, v in res.items() if k != "gaps_s"},
++            "_gaps_s": res["gaps_s"],
++        }
++
++    max_workers = min(64, max(4, len(arrivals)))
++    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
++        rows = list(pool.map(worker, arrivals))
++
++    measured = [r for r in rows if not r["warmup"]]
++    all_gaps = [g for r in measured for g in r["_gaps_s"]]
++    ttfts = [r["ttft_s"] for r in measured if r["ttft_s"] is not None]
++    short_ttfts = [r["ttft_s"] for r in measured if not r["is_long"] and r["ttft_s"] is not None]
++    long_ttfts = [r["ttft_s"] for r in measured if r["is_long"] and r["ttft_s"] is not None]
++    rates = [r["decode_tokens_s"] for r in measured if r["complete"] and r["decode_tokens_s"] > 0]
++    completed = sum(1 for r in measured if r["complete"])
++    slo_ok = sum(1 for r in measured if r["slo_met"])
++    itl_agg = summarise_itl(all_gaps, smooth_budget_s=smooth_budget_s)
++    wall = round(time.monotonic() - start_epoch, 2)
++
++    clean_rows = [{k: v for k, v in r.items() if k != "_gaps_s"} for r in rows]
++    summary = {
++        "rate_rps": rate_rps,
++        "measured_requests": len(measured),
++        "completed_requests": completed,
++        "goodput_rate": round(slo_ok / len(measured), 4) if measured else 0.0,
++        "slo_short_ttft_s": slo_short_ttft_s,
++        "slo_long_ttft_s": slo_long_ttft_s,
++        "slo_itl_p99_ms": slo_itl_p99_ms,
++        "smooth_budget_ms": smooth_budget_ms,
++        "ttft_p50_s": round(percentile(ttfts, 50), 4) if ttfts else None,
++        "ttft_p95_s": round(percentile(ttfts, 95), 4) if ttfts else None,
++        "short_ttft_p95_s": round(percentile(short_ttfts, 95), 4) if short_ttfts else None,
++        "long_ttft_p95_s": round(percentile(long_ttfts, 95), 4) if long_ttfts else None,
++        **itl_agg,
++        "fairness": jains_fairness(rates),
++        "median_stream_tokens_s": round(median(rates), 2) if rates else None,
++        "wall_s": wall,
++    }
++    return summary, {"summary": summary, "requests": clean_rows}
+diff --git a/lanes/smoothness/prefill_stall.py b/lanes/smoothness/prefill_stall.py
+new file mode 100644
+index 0000000..35bc35f
+--- /dev/null
++++ b/lanes/smoothness/prefill_stall.py
+@@ -0,0 +1,199 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++"""Long-prefill interference benchmark: measure decode tail-stalls and short-request TTFT during a cold 131K prefill."""
++import concurrent.futures
++import json
++from statistics import median
++import threading
++import time
++import urllib.error
++import urllib.request
++
++from lanes.controls import chat_params
++
++
++def _percentile(values, pct):
++    if not values:
++        return None
++    s = sorted(values)
++    idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
++    return s[idx]
++
++
++def _make_long_prompt(salt, depth_tokens):
++    lines = max(64, depth_tokens // 12)
++    body = "\n".join(f"stall-{salt}-{i:06d}: alpha beta gamma delta epsilon" for i in range(lines))
++    return f"Unique cold prompt {salt}:\n{body}\n\nReply with one short sentence summarizing the label prefix."
++
++
++def _stream_gaps(base, model, key, prompt, max_tokens, seed, effort, portable, timeout=900):
++    body = {
++        "model": model,
++        "messages": [{"role": "user", "content": prompt}],
++        "max_tokens": max_tokens,
++        "stream": True,
++        "stream_options": {"include_usage": True},
++        **chat_params(thinking=False, effort=effort, temperature=0, top_p=1, seed=seed, portable=portable),
++    }
++    headers = {"Content-Type": "application/json"}
++    if key:
++        headers["Authorization"] = "Bearer " + key
++    req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(body).encode("utf-8"), headers=headers)
++    t0 = time.monotonic()
++    times = []
++    usage = {}
++    with urllib.request.urlopen(req, timeout=timeout) as resp:
++        for raw in resp:
++            if not raw.startswith(b"data:"):
++                continue
++            val = raw[5:].strip()
++            if val == b"[DONE]":
++                break
++            obj = json.loads(val)
++            if obj.get("error"):
++                raise RuntimeError(str(obj["error"])[:200])
++            if obj.get("usage"):
++                usage = obj["usage"]
++            for choice in obj.get("choices", []):
++                delta = choice.get("delta") or {}
++                if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning"):
++                    times.append(time.monotonic())
++    gaps = [b - a for a, b in zip(times, times[1:])]
++    return {
++        "ttft_s": round(times[0] - t0, 4) if times else None,
++        "wall_s": round(time.monotonic() - t0, 3),
++        "token_events": len(times),
++        "timestamps": times,
++        "gaps_s": gaps,
++        "max_gap_s": round(max(gaps), 4) if gaps else None,
++        "p99_gap_s": round(_percentile(gaps, 99), 4) if gaps else None,
++        "usage": usage,
++    }
++
++
++def run_prefill_stall(base, model, key, context_limit, effort, settings, salt="stall", portable=False):
++    """Hold active decode streams while injecting a cold long prompt and short interactive TTFT probes."""
++    depth = int(settings.get("prefill_depth", 131072))
++    if context_limit and depth + 64 > context_limit:
++        summary = {"skip": f"prefill depth {depth} exceeds context limit {context_limit}"}
++        return summary, {"summary": summary, "repeats": []}
++
++    decode_streams = int(settings.get("decode_streams", 16))
++    probe_offsets = [float(x) for x in settings.get("probe_offsets_s", [2, 5, 8, 11, 14])]
++    probe_tokens = int(settings.get("probe_tokens", 500))
++    probe_max_tokens = int(settings.get("probe_max_tokens", 16))
++    decode_max_tokens = int(settings.get("decode_max_tokens", 2048))
++    warmup_s = float(settings.get("warmup_s", 3.0))
++    repeats = int(settings.get("repeats", 2))
++    timeout = int(settings.get("timeout_s", 900))
++
++    repeat_rows = []
++    all_p99_stalls = []
++    all_max_stalls = []
++    all_probe_ttfts = []
++    all_cold_ttfts = []
++
++    for rep in range(repeats):
++        prefill_started = threading.Event()
++        prefill_done = threading.Event()
++        window = {}
++
++        def decode_worker(i):
++            prompt = (
++                f"Background decode stream {salt}-{rep}-{i}: write a long numbered technical glossary of "
++                f"networking and GPU systems concepts starting at 1 and continuing without stopping."
++            )
++            try:
++                res = _stream_gaps(base, model, key, prompt, decode_max_tokens, 20261224 + rep * 100 + i, effort, portable, timeout=timeout)
++                return {"stream": i, **res, "error": None}
++            except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++                return {"stream": i, "timestamps": [], "gaps_s": [], "max_gap_s": None, "p99_gap_s": None,
++                        "error": str(exc)[:200]}
++
++        def cold_prefill_worker():
++            time.sleep(warmup_s)
++            prompt = _make_long_prompt(f"{salt}-{rep}", depth)
++            window["start"] = time.monotonic()
++            prefill_started.set()
++            try:
++                res = _stream_gaps(base, model, key, prompt, 16, 20261224 + rep * 100 + 99, effort, portable, timeout=timeout)
++                window["end"] = time.monotonic()
++                return {**res, "error": None}
++            except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++                window["end"] = time.monotonic()
++                return {"ttft_s": None, "wall_s": None, "usage": {}, "error": str(exc)[:200]}
++            finally:
++                prefill_done.set()
++
++        def probe_worker(idx, offset_s):
++            prefill_started.wait(timeout=warmup_s + 30)
++            target = window.get("start", time.monotonic()) + offset_s
++            wait = target - time.monotonic()
++            if wait > 0:
++                # Don't block forever if the cold prefill already finished.
++                prefill_done.wait(timeout=wait)
++            if prefill_done.is_set() and idx > 0:
++                return {"probe": idx, "offset_s": offset_s, "skipped": True, "ttft_s": None, "error": None}
++            pad = " ".join(f"probe-{rep}-{idx}-{j}" for j in range(max(16, probe_tokens // 4)))
++            prompt = f"{pad}\nReply with the single word READY."
++            try:
++                res = _stream_gaps(base, model, key, prompt, probe_max_tokens, 20261224 + rep * 100 + 50 + idx, effort, portable, timeout=timeout)
++                return {"probe": idx, "offset_s": offset_s, "skipped": False, "ttft_s": res["ttft_s"],
++                        "wall_s": res["wall_s"], "error": None}
++            except (OSError, ValueError, KeyError, RuntimeError, urllib.error.URLError) as exc:
++                return {"probe": idx, "offset_s": offset_s, "skipped": False, "ttft_s": None,
++                        "error": str(exc)[:200]}
++
++        with concurrent.futures.ThreadPoolExecutor(max_workers=decode_streams + len(probe_offsets) + 2) as pool:
++            dec_futs = [pool.submit(decode_worker, i) for i in range(decode_streams)]
++            pf_fut = pool.submit(cold_prefill_worker)
++            pr_futs = [pool.submit(probe_worker, idx, off) for idx, off in enumerate(probe_offsets)]
++            pf_res = pf_fut.result()
++            pr_res = [f.result() for f in pr_futs]
++            dec_res = [f.result() for f in dec_futs]
++
++        # Collect decode inter-token gaps overlapping the cold prefill window (or all gaps if short).
++        w_start = window.get("start", 0.0)
++        w_end = window.get("end", float("inf"))
++        window_gaps = []
++        fallback_gaps = []
++        for d in dec_res:
++            ts = d.get("timestamps") or []
++            for a, b in zip(ts, ts[1:]):
++                gap = b - a
++                fallback_gaps.append(gap)
++                if b >= w_start and a <= w_end:
++                    window_gaps.append(gap)
++        gaps = window_gaps or fallback_gaps
++        p99_stall = round(_percentile(gaps, 99), 4) if gaps else None
++        max_stall = round(max(gaps), 4) if gaps else None
++        probe_ttfts = [p["ttft_s"] for p in pr_res if p.get("ttft_s") is not None]
++        if p99_stall is not None:
++            all_p99_stalls.append(p99_stall)
++        if max_stall is not None:
++            all_max_stalls.append(max_stall)
++        all_probe_ttfts.extend(probe_ttfts)
++        if pf_res.get("ttft_s") is not None:
++            all_cold_ttfts.append(pf_res["ttft_s"])
++
++        repeat_rows.append({
++            "repeat": rep + 1,
++            "cold_prefill_ttft_s": pf_res.get("ttft_s"),
++            "cold_prefill_error": pf_res.get("error"),
++            "decode_p99_stall_s": p99_stall,
++            "decode_max_stall_s": max_stall,
++            "probe_ttfts_s": probe_ttfts,
++            "probes": pr_res,
++            "decode_streams_ok": sum(1 for d in dec_res if not d.get("error")),
++        })
++
++    summary = {
++        "decode_streams": decode_streams,
++        "prefill_depth": depth,
++        "repeats": repeats,
++        "decode_p99_stall_s": round(median(all_p99_stalls), 4) if all_p99_stalls else None,
++        "decode_max_stall_s": round(median(all_max_stalls), 4) if all_max_stalls else None,
++        "probe_ttft_p50_s": round(_percentile(all_probe_ttfts, 50), 4) if all_probe_ttfts else None,
++        "probe_ttft_p95_s": round(_percentile(all_probe_ttfts, 95), 4) if all_probe_ttfts else None,
++        "cold_prefill_ttft_s": round(median(all_cold_ttfts), 3) if all_cold_ttfts else None,
++    }
++    return summary, {"summary": summary, "repeats": repeat_rows}
+diff --git a/protocol.json b/protocol.json
+index 162dece..6388ce5 100644
+--- a/protocol.json
++++ b/protocol.json
+@@ -1,10 +1,60 @@
+ {
+-  "version": 4,
+-  "decode_runs": 5,
+-  "decode_cap": 8192,
+-  "prefill_depths": [8192, 32768, 65536, 131072, 262144],
+-  "prefill_pairs": 3,
+-  "c4": {"depth": 16384, "output": 400, "interval_s": 1, "repetitions": 3},
++  "version": 5,
++  "groups": {
++    "correctness": {
++      "label": "Correctness & Fidelity",
++      "exposes": "Weight/math fidelity (prompt NLL), 0.0-ULP batch & prefix invariance, and stock sampling vs. temp=0 enforcement",
++      "lanes": ["fidelity", "determinism", "sampling"]
++    },
++    "agents": {
++      "label": "Agents & Computer Use",
++      "exposes": "End-to-end tool-calling agent tasks and high-res multimodal GUI computer use",
++      "lanes": ["quality", "computer_use"]
++    },
++    "smoothness": {
++      "label": "Pacing & Smoothness",
++      "exposes": "Interactive ITL p99, freeze gaps, jitter, SLO goodput, and prefill-decode interference",
++      "lanes": ["pacing", "prefill_stall", "c4"]
++    },
++    "concurrency": {
++      "label": "Concurrency & Throughput",
++      "exposes": "Single-stream decode, C1–C64 burst saturation, and 32/64 multi-turn long-context sessions",
++      "lanes": ["decode", "concurrency", "sessions"]
++    },
++    "context": {
++      "label": "Long Context & KV Cache",
++      "exposes": "1M prefill scaling, 16K–1M 2-hop recall, and >25M multi-session KV / NVMe offload retention",
++      "lanes": ["prefill", "needles", "kv_retention"]
++    },
++    "compliance": {
++      "label": "API & Feature Compliance",
++      "exposes": "Live OpenAI & agent API surface verification (vision, tools, streaming tools, reasoning, 1M context, schema, cache counters)",
++      "lanes": ["compliance"]
++    }
++  },
++  "fidelity": {"corpus": "fidelity_corpus.json", "skip_tokens": 32, "timeout_s": 900},
++  "determinism": {
++    "prompts": 4,
++    "long_batch_prompts": 2,
++    "long_batch_tokens": 6144,
++    "batch_size": 16,
++    "prefix_tokens": 12288,
++    "partial_tail_tokens": 2048,
++    "max_tokens": 1024,
++    "seed": 20261224,
++    "timeout_s": 600
++  },
++  "sampling": {
++    "temperature": 1.0,
++    "top_p": 1.0,
++    "seed": 20261224,
++    "decode_runs": 3,
++    "decode_cap": 1024,
++    "concurrency_levels": [1, 16, 32],
++    "concurrency_output": 256,
++    "rounds": 2,
++    "timeout_s": 900
++  },
+   "quality_tasks": [
+     "python-expiry",
+     "node-idempotency",
+@@ -21,19 +71,97 @@
+   ],
+   "task_seconds": 300,
+   "task_output_cap": 16384,
+-  "fidelity": {"corpus": "fidelity_corpus.json", "skip_tokens": 32, "timeout_s": 900},
++  "computer_use": {
++    "resolution": [1920, 1080],
++    "high_res": [2560, 1440],
++    "grounding_tasks": 6,
++    "agent_tasks": 4,
++    "agent_steps": 8,
++    "concurrent_images": 8,
++    "max_tokens": 2048,
++    "max_turns": 12,
++    "seed": 20261224,
++    "timeout_s": 600
++  },
++  "pacing": {
++    "rate_rps": 1.5,
++    "warmup_s": 15,
++    "duration_s": 120,
++    "long_share": 0.25,
++    "long_tokens": 24576,
++    "output": 256,
++    "slo_short_ttft_s": 1.0,
++    "slo_long_ttft_s": 3.0,
++    "slo_itl_p99_ms": 60.0,
++    "smooth_budget_ms": 50.0,
++    "seed": 20261224,
++    "timeout_s": 600
++  },
++  "prefill_stall": {
++    "decode_streams": 16,
++    "prefill_depth": 131072,
++    "probe_offsets_s": [1.0, 2.5, 4.0, 5.5, 7.0],
++    "probe_tokens": 500,
++    "probe_max_tokens": 16,
++    "decode_max_tokens": 2048,
++    "warmup_s": 3,
++    "repeats": 2,
++    "timeout_s": 900
++  },
++  "c4": {"depth": 16384, "output": 400, "interval_s": 1, "repetitions": 3},
++  "decode_runs": 5,
++  "decode_cap": 8192,
++  "concurrency": {"levels": [1, 2, 4, 8, 16, 32, 64], "rounds": 3, "output": 256, "workload": "code", "seed": 20260905},
++  "sessions": {
++    "levels": [32, 64],
++    "prompt_tokens_target": 8192,
++    "turns": 2,
++    "output": 256,
++    "rounds": 2,
++    "seed": 20261224,
++    "timeout_s": 1200
++  },
++  "prefill_depths": [8192, 32768, 65536, 131072, 262144, 524288, 1048576],
++  "prefill_pairs": 3,
+   "needles": {
+     "seed": 20261202,
+     "depths": [
+       {"depth": 16384, "rows": 560},
+       {"depth": 32768, "rows": 1120},
+       {"depth": 65536, "rows": 2240},
+-      {"depth": 131072, "rows": 4250}
++      {"depth": 131072, "rows": 4250},
++      {"depth": 262144, "rows": 8500},
++      {"depth": 524288, "rows": 17000},
++      {"depth": 1048576, "rows": 33000}
+     ],
+     "tables_per_depth": 2,
+     "queries_per_table": 3,
+     "max_tokens": 2048,
+     "timeout_s": 900
+   },
+-  "concurrency": {"levels": [1, 2, 4, 8], "rounds": 3, "output": 256, "workload": "code", "seed": 20260905}
++  "kv_retention": {
++    "sessions": 192,
++    "session_tokens": 131072,
++    "replay_sessions": 8,
++    "warm_concurrency": 4,
++    "output": 64,
++    "verify_exact_replay": true,
++    "seed": 20261224,
++    "timeout_s": 3600
++  },
++  "compliance": {
++    "features": [
++      "text",
++      "chat",
++      "tools",
++      "streaming_tools",
++      "reasoning",
++      "thinking_toggle",
++      "vision",
++      "context",
++      "structured",
++      "completions",
++      "cached_tokens"
++    ]
++  }
+ }
+diff --git a/run.py b/run.py
+index 49f0423..04c368e 100644
+--- a/run.py
++++ b/run.py
+@@ -10,11 +10,16 @@ import secrets
+ import subprocess
+ import sys
+ 
+-from leaderboard import capabilities
+ from card import render
+-from fidelity import measure_fidelity
+-from field_guide import capture
+-from needles import run_needles
++from lanes import ALL_LANES, GROUP_IDS, GROUPS, WORKLOAD_FILES, resolve_lanes
++from lanes.agents import run_computer_use
++from lanes.compliance import run_compliance
++from lanes.concurrency import run_sessions
++from lanes.context import run_kv_retention, run_needles
++from lanes.controls import VALID_EFFORTS, rigmark_extra_body
++from lanes.correctness import measure_fidelity, run_determinism, run_sampling
++from lanes.smoothness import capture, run_pacing, run_prefill_stall
++from leaderboard import capabilities
+ 
+ ROOT = Path(__file__).resolve().parent
+ PERF = ROOT / "upstream/rigmark"
+@@ -32,37 +37,65 @@ def revision(path):
+     return subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
+ 
+ 
++def _group_epilog():
++    lines = ["capability groups (--group):"]
++    for g in GROUPS:
++        lines.append(f"  {g['id']:<12} {', '.join(g['lanes'])} — {g['exposes']}")
++    return "\n".join(lines)
++
++
+ def main():
+-    p = argparse.ArgumentParser(description=__doc__)
++    p = argparse.ArgumentParser(
++        description=__doc__,
++        epilog=_group_epilog(),
++        formatter_class=argparse.RawDescriptionHelpFormatter,
++    )
+     p.add_argument("--base-url", required=True)
+     p.add_argument("--model", required=True)
+     p.add_argument("--metadata", type=Path, required=True)
+     p.add_argument("--out", type=Path, required=True)
+-    p.add_argument("--comparison-id", default="sparkmodelbench-v1")
++    p.add_argument("--comparison-id", default="sparkmodelbench-v2")
+     p.add_argument("--trial", help="fresh shared text salt for a matched comparison")
+-    p.add_argument("--effort", choices=["low", "medium", "xhigh", "default"], default="low")
++    p.add_argument("--effort", choices=list(VALID_EFFORTS), default="low",
++                   help="explicit reasoning effort for thinking-enabled lanes (default: low)")
+     p.add_argument("--portable", action="store_true", help="chat-only endpoint: skip exact prefill and use standard C4 chat fields")
+-    p.add_argument("--lanes", nargs="+", choices=["decode", "prefill", "c4", "quality", "needles", "fidelity", "concurrency"],
+-                   default=["decode", "prefill", "c4", "quality", "needles", "fidelity"],
+-                   help="concurrency (RigMark's 1/2/4/8-request sweep) runs only when named")
++    p.add_argument("--group", nargs="+", choices=list(GROUP_IDS),
++                   help="capability groups to execute (may be combined with --lanes; defaults to all 6 groups)")
++    p.add_argument("--lanes", nargs="+", choices=ALL_LANES, default=None,
++                   help="individual benchmark lanes to execute (defaults to the full Protocol 5 suite)")
+     p.add_argument("--capabilities", choices=sorted(capabilities.PROFILES), metavar="PROFILE",
+                    help="probe the named profile after the measured lanes, on the same server")
+     p.add_argument("--build-revision", help="exact package commit or artifact digest for the capability receipt")
+     p.add_argument("--skip-feature", action="append", default=[], help="omit an unavailable or separately tested probe")
+     p.add_argument("--supplement-result", type=Path, help="only collect probes for an existing result, in a fresh output folder")
++    p.add_argument("--allow-dirty", action="store_true", help="skip the clean-git workload check during local development")
++    ops = p.add_argument_group("operational metadata (unscored)")
++    ops.add_argument("--cold-boot-s", type=float,
++                     help="cold boot time in seconds (empty JIT/compile cache + cold page cache -> first token)")
++    ops.add_argument("--warm-boot-s", type=float,
++                     help="warm boot time in seconds (cached JIT/graphs + local disk -> first token)")
++    ops.add_argument("--boot-note", help="optional note describing boot measurement conditions")
++    ops.add_argument("--extra-feature", action="append", default=[],
++                     help="free-form extra feature supported by this build (repeatable, e.g. 'Session resumption on restart', "
++                          "'No-restart abliteration / per-request steering', 'LoRA', 'Fine-tuning', 'Switchless multi-node', "
++                          "'NVMe KV offload', 'OpenResponses / CustomTool')")
+     args = p.parse_args()
++    for flag_name, val in (("--cold-boot-s", args.cold_boot_s), ("--warm-boot-s", args.warm_boot_s)):
++        if val is not None and not (val > 0 and val < float("inf")):
++            p.error(f"{flag_name} must be a positive finite number")
+     if args.capabilities:
+         if not args.build_revision or set(args.skip_feature) - set(capabilities.PROFILES[args.capabilities]["requires"]):
+             p.error("supply --build-revision and skip only features in the profile")
+     elif args.supplement_result or args.skip_feature or args.build_revision:
+         p.error("specify --capabilities PROFILE")
+-    dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
+-                                     "run.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
+-                                     "fidelity.py", "needles.py", "fidelity_corpus.json"])
+-    if dirty:
+-        p.error("commit changes to measured workload files before starting a run")
+-    if len(args.lanes) != len(set(args.lanes)):
+-        p.error("each lane can be requested once")
++    if not args.allow_dirty:
++        dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--", *WORKLOAD_FILES])
++        if dirty:
++            p.error("commit changes to measured workload files before starting a run")
++    try:
++        selected_lanes = resolve_lanes(args.lanes, args.group)
++    except ValueError as exc:
++        p.error(str(exc))
+     pins = {}
+     for path in (PERF, QUALITY):
+         pin = subprocess.check_output(["git", "-C", ROOT, "rev-parse",
+@@ -92,20 +125,118 @@ def main():
+     result = {"suite": revision(ROOT), "protocol": PLAN, "upstreams": pins,
+               "model": args.model, "appliance": meta, "trial": trial,
+               "comparison_id": args.comparison_id, "effort": args.effort, "portable": args.portable,
+-              "requested": args.lanes, "lanes": {}, "errors": {}}
++              "requested": selected_lanes, "lanes": {}, "errors": {}}
++    if args.group:
++        result["requested_groups"] = list(args.group)
++    if args.cold_boot_s is not None or args.warm_boot_s is not None:
++        bt = {}
++        if args.cold_boot_s is not None:
++            bt["cold_s"] = round(args.cold_boot_s, 2)
++        if args.warm_boot_s is not None:
++            bt["warm_s"] = round(args.warm_boot_s, 2)
++        if args.boot_note and args.boot_note.strip():
++            bt["note"] = args.boot_note.strip()
++        result["boot_times"] = bt
++    if args.extra_feature:
++        seen_ef = set()
++        feats = []
++        for raw_f in args.extra_feature:
++            name = raw_f.strip()
++            if name and name.lower() not in seen_ef:
++                seen_ef.add(name.lower())
++                feats.append(name)
++        if feats:
++            result["extra_features"] = feats
+     summary = out / "result.json"
+     write(summary, result)
+-    for lane in args.lanes:
++    for lane in selected_lanes:
+         print(f"Starting {lane}", flush=True)
+         try:
+-            if lane == "decode":
++            # --- 1. Correctness & Fidelity ---
++            if lane == "fidelity":
++                plan = PLAN["fidelity"]
++                summary_fid, raw_fid = measure_fidelity(
++                    base, args.model, key, ROOT / plan["corpus"],
++                    meta.get("context_limit"), args.portable, plan)
++                write(out / "fidelity.json", raw_fid)
++                result["lanes"][lane] = summary_fid
++            elif lane == "determinism":
++                sum_det, raw_det = run_determinism(base, args.model, key, args.effort, PLAN["determinism"], portable=args.portable)
++                write(out / "determinism.json", raw_det)
++                result["lanes"][lane] = sum_det
++            elif lane == "sampling":
++                sum_smp, raw_smp = run_sampling(base, args.model, key, args.effort, PLAN["sampling"], args.portable)
++                write(out / "sampling.json", raw_smp)
++                result["lanes"][lane] = sum_smp
++
++            # --- 2. Agents & Computer Use ---
++            elif lane == "quality":
++                cmd = [QUALITY / "rigmark", "quality", "run", "--model", args.model, "--endpoint",
++                       base + "/v1", "--output", out / "quality", "--seconds", str(PLAN["task_seconds"]),
++                       "--max-output-tokens", str(PLAN["task_output_cap"])]
++                for task in PLAN["quality_tasks"]:
++                    cmd.extend(["--task", task])
++                if args.effort != "default":
++                    cmd.extend(["--reasoning-effort", args.effort])
++                if not args.portable:
++                    cmd.extend(["--thinking", "on"])
++                if key:
++                    cmd.extend(["--api-key-env", "OPENAI_API_KEY"])
++                subprocess.run(cmd, check=True)
++                tasks = result["lanes"][lane] = {}
++                for task in PLAN["quality_tasks"]:
++                    r = json.loads((out / "quality" / f"{args.model.replace('/', '-')}-{task}.json").read_text())
++                    usage = [e.get("usage") or {} for e in r["events"]]
++                    tasks[task] = {"passed": r["artefact_passed"], "finished": r["conversation_finished"],
++                                   "wall_s": r["elapsed_seconds"], "failure": r["failure"],
++                                   "tokens": sum(u["completion_tokens"] for u in usage)
++                                   if usage and all(isinstance(u.get("completion_tokens"), int) for u in usage)
++                                   else None}
++            elif lane == "computer_use":
++                sum_cu, raw_cu = run_computer_use(base, args.model, key, args.effort, PLAN["computer_use"], portable=args.portable)
++                write(out / "computer_use.json", raw_cu)
++                result["lanes"][lane] = sum_cu
++
++            # --- 3. Pacing & Smoothness ---
++            elif lane == "pacing":
++                sum_pc, raw_pc = run_pacing(
++                    base, args.model, key, args.effort, PLAN["pacing"], portable=args.portable,
++                )
++                write(out / "pacing.json", raw_pc)
++                result["lanes"][lane] = sum_pc
++            elif lane == "prefill_stall":
++                sum_ps, raw_ps = run_prefill_stall(
++                    base, args.model, key, meta.get("context_limit"), args.effort,
++                    PLAN["prefill_stall"], salt=trial, portable=args.portable,
++                )
++                write(out / "prefill_stall.json", raw_ps)
++                result["lanes"][lane] = sum_ps
++            elif lane == "c4":
++                rounds = result["lanes"][lane] = {}
++                transport_errors = []
++                for i in range(PLAN["c4"]["repetitions"] + 1):
++                    record = capture(base, args.model, key, f"{trial}-{i}", PLAN["c4"], args.portable)
++                    write(out / f"c4-{i}.json", record)
++                    for r in record["requests"]:
++                        if r.get("error") or not r["done"] or not r["usage"]:
++                            transport_errors.append(f"round {i} stream {r['stream']}: " +
++                                                    (r.get("error") or "missing DONE/usage"))
++                    rounds["warmup" if i == 0 else str(i)] = {
++                        "complete": record["complete"], "wall_s": record["wall_s"],
++                        "streams": [{k: r[k] for k in ("ttft_s", "max_visible_gap_s", "usage")}
++                                    for r in record["requests"]]}
++                    write(summary, result)
++                if transport_errors:
++                    raise RuntimeError("; ".join(transport_errors))
++
++            # --- 4. Concurrency & Throughput ---
++            elif lane == "decode":
+                 cmd = [PERF / "rigmark", "bench", "--model", args.model, "--base-url", base,
+                        "--metadata", args.metadata.resolve(), "--label", "decode",
+                        "--comparison-id", args.comparison_id, "--runs", str(PLAN["decode_runs"]),
+                        "--decode-tokens", str(PLAN["decode_cap"]), "--skip-concurrency",
+-                       "--skip-prefill", "--output", out / "rigmark.json"]
+-                if args.effort != "default":
+-                    cmd.extend(["--extra-body", json.dumps({"reasoning_effort": args.effort})])
++                       "--skip-prefill", "--output", out / "rigmark.json",
++                       "--extra-body", json.dumps(rigmark_extra_body(args.effort, args.portable))]
+                 subprocess.run(cmd, check=True)
+                 data = json.loads((out / "rigmark.json").read_text())["decode"]
+                 result["lanes"][lane] = {name: {"tokens_s": row["decode_tokens_per_second"]["median"],
+@@ -113,6 +244,25 @@ def main():
+                                                 "output_tokens": [r["completion_tokens"] for r in row["runs"]],
+                                                 "gate": row["completion_gate"]}
+                                          for name, row in data.items()}
++            elif lane == "concurrency":
++                plan = PLAN["concurrency"]
++                extra = rigmark_extra_body(args.effort, args.portable)
++                record = bench.run_concurrency(client, args.model, prompts, plan["levels"], plan["rounds"],
++                                               plan["output"], plan["seed"], extra, plan["workload"],
++                                               args.comparison_id)
++                write(out / "concurrency.json", record)
++                result["lanes"][lane] = {
++                    level: {"aggregate_tokens_s": r["aggregate_end_to_end_tokens_per_second"]["median"],
++                            "stream_tokens_s": r["per_stream_decode_tokens_per_second"]["median"],
++                            "stream_ttft_s": r["per_stream_ttft_seconds"]["median"],
++                            "output_tokens": [row["completion_tokens"] for row in r["rounds"]]}
++                    for level, r in record.items()}
++            elif lane == "sessions":
++                sum_s, raw_s = run_sessions(base, args.model, key, args.effort, PLAN["sessions"], args.portable)
++                write(out / "sessions.json", raw_s)
++                result["lanes"][lane] = sum_s
++
++            # --- 5. Long Context & KV Cache ---
+             elif lane == "prefill":
+                 curve = result["lanes"][lane] = {}
+                 for depth in PLAN["prefill_depths"]:
+@@ -127,72 +277,31 @@ def main():
+                     curve[depth] = {k: {"ttft_s": v["ttft_seconds"]["median"],
+                                         "tokens_s": v["effective_prefill_tokens_per_second"]["median"],
+                                         "cached_tokens": [r["cached_prompt_tokens"] for r in v["runs"]]}
+-                                    for k,v in record.items()}
++                                    for k, v in record.items()}
+                     write(out / f"prefill-{depth}.json", record)
+                     write(summary, result)
+-            elif lane == "concurrency":
+-                plan = PLAN["concurrency"]
+-                extra = {} if args.effort == "default" else {"reasoning_effort": args.effort}
+-                record = bench.run_concurrency(client, args.model, prompts, plan["levels"], plan["rounds"],
+-                                               plan["output"], plan["seed"], extra, plan["workload"],
+-                                               args.comparison_id)
+-                write(out / "concurrency.json", record)
+-                result["lanes"][lane] = {
+-                    level: {"aggregate_tokens_s": r["aggregate_end_to_end_tokens_per_second"]["median"],
+-                            "stream_tokens_s": r["per_stream_decode_tokens_per_second"]["median"],
+-                            "stream_ttft_s": r["per_stream_ttft_seconds"]["median"],
+-                            "output_tokens": [row["completion_tokens"] for row in r["rounds"]]}
+-                    for level, r in record.items()}
+-            elif lane == "c4":
+-                rounds = result["lanes"][lane] = {}
+-                transport_errors = []
+-                for i in range(PLAN["c4"]["repetitions"] + 1):
+-                    record = capture(base, args.model, key, f"{trial}-{i}", PLAN["c4"], args.portable)
+-                    write(out / f"c4-{i}.json", record)
+-                    for r in record["requests"]:
+-                        if r.get("error") or not r["done"] or not r["usage"]:
+-                            transport_errors.append(f"round {i} stream {r['stream']}: " +
+-                                                    (r.get("error") or "missing DONE/usage"))
+-                    rounds["warmup" if i == 0 else str(i)] = {
+-                        "complete": record["complete"], "wall_s": record["wall_s"],
+-                        "streams": [{k: r[k] for k in ("ttft_s","max_visible_gap_s","usage")}
+-                                    for r in record["requests"]]}
+-                    write(summary, result)
+-                if transport_errors:
+-                    raise RuntimeError("; ".join(transport_errors))
+-            elif lane == "fidelity":
+-                plan = PLAN["fidelity"]
+-                summary_fid, raw_fid = measure_fidelity(
+-                    base, args.model, key, ROOT / plan["corpus"],
+-                    meta.get("context_limit"), args.portable, plan)
+-                write(out / "fidelity.json", raw_fid)
+-                result["lanes"][lane] = summary_fid
+             elif lane == "needles":
+                 summary_ndl, raw_ndl = run_needles(
+                     base, args.model, key, meta.get("context_limit"),
+-                    args.effort, PLAN["needles"])
++                    args.effort, PLAN["needles"], portable=args.portable)
+                 write(out / "needles.json", raw_ndl)
+                 result["lanes"][lane] = summary_ndl
+-            else:
+-                cmd = [QUALITY / "rigmark", "quality", "run", "--model", args.model, "--endpoint",
+-                       base + "/v1", "--output", out / "quality", "--seconds", str(PLAN["task_seconds"]),
+-                       "--max-output-tokens", str(PLAN["task_output_cap"])]
+-                for task in PLAN["quality_tasks"]:
+-                    cmd.extend(["--task", task])
+-                if args.effort != "default":
+-                    cmd.extend(["--reasoning-effort", args.effort])
+-                if key:
+-                    cmd.extend(["--api-key-env", "OPENAI_API_KEY"])
+-                subprocess.run(cmd, check=True)
+-                tasks = result["lanes"][lane] = {}
+-                for task in PLAN["quality_tasks"]:
+-                    r = json.loads((out / "quality" / f"{args.model.replace('/', '-')}-{task}.json").read_text())
+-                    usage = [e.get("usage") or {} for e in r["events"]]
+-                    tasks[task] = {"passed": r["artefact_passed"], "finished": r["conversation_finished"],
+-                                   "wall_s": r["elapsed_seconds"], "failure": r["failure"],
+-                                   "tokens": sum(u["completion_tokens"] for u in usage)
+-                                   if usage and all(isinstance(u.get("completion_tokens"), int) for u in usage)
+-                                   else None}
++            elif lane == "kv_retention":
++                sum_kv, raw_kv = run_kv_retention(
++                    base, args.model, key, meta.get("context_limit"), args.effort,
++                    PLAN["kv_retention"], portable=args.portable,
++                )
++                write(out / "kv_retention.json", raw_kv)
++                result["lanes"][lane] = sum_kv
++
++            # --- 6. API & Feature Compliance ---
++            elif lane == "compliance":
++                sum_cmp, raw_cmp = run_compliance(
++                    client, args.model, meta.get("context_limit"), PLAN["compliance"]["features"],
++                    base=base, key=key, effort=args.effort, portable=args.portable,
++                )
++                write(out / "compliance.json", raw_cmp)
++                result["lanes"][lane] = sum_cmp
+         except (RuntimeError, ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
+             result["errors"][lane] = str(exc)
+             print(f"{lane} failed: {exc}", file=sys.stderr, flush=True)
