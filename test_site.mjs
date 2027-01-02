@@ -530,11 +530,15 @@ test("a search never changes an entry's place, and no category changes its score
 
 test("the Official weights category ranks only official weights, each table from first place", () => {
   const { sections, models, older } = table("?view=leaderboard&weights=official"), eligible = data.runs.filter((r) => r.badges.official);
+  const latestByPkg = new Set();
+  for (const r of eligible) if (r.is_latest_release !== false) latestByPkg.add(JSON.stringify([r.engine_family, r.ranking_mode, r.model_family, r.tp_tier, r.package]));
+  const isPkgEligible = (r) => r.is_latest_release !== false || !latestByPkg.has(JSON.stringify([r.engine_family, r.ranking_mode, r.model_family, r.tp_tier, r.package]));
   const packages = new Map();
   for (const r of eligible) {
     const key = JSON.stringify([r.engine_family, r.ranking_mode, r.model_family, r.tp_tier]), old = packages.get(key);
-    if (!old || r.composite.total_exact > old.composite.total_exact ||
-      (r.composite.total_exact === old.composite.total_exact && r.date + r.id > old.date + old.id)) packages.set(key, r);
+    const rElig = Number(isPkgEligible(r)), oElig = old ? Number(isPkgEligible(old)) : -1;
+    if (!old || rElig > oElig || (rElig === oElig && (r.composite.total_exact > old.composite.total_exact ||
+      (r.composite.total_exact === old.composite.total_exact && r.date + r.id > old.date + old.id)))) packages.set(key, r);
   }
   const entries = [...packages.values()];
   assert.deepEqual(sections.flatMap(ids).sort(), entries.map((r) => r.id).sort());
@@ -687,6 +691,12 @@ test("Official weights independently chooses one eligible run across packages in
   assert.equal(details(b, b.byId.get("Stripped")).versions.length, 4);
   assert.equal(b.byId.get("Stock").archived, true);
   assert.equal(boardView(b, { ...all, official: true, older: true }).sections[0].rows[1].place, "–");
+  // Superseded older official-weights releases cannot outrank a newer release of the same package.
+  const newer = small(
+    scored("OldHigh", 92, 100, { ...exact, engine_family: "same", package: "org/strict", date: "2026-12-24", is_current_best: false, is_latest_release: false }),
+    scored("NewLow", 86, 100, { ...exact, engine_family: "same", package: "org/strict", date: "2026-12-30", is_current_best: true, is_latest_release: true }),
+  );
+  assert.deepEqual(boardView(newer, readBoard("?view=leaderboard&weights=official", newer)).sections[0].rows.map((r) => r.engine.id), ["NewLow"]);
 });
 
 import { panel } from "./site/preview.mjs";

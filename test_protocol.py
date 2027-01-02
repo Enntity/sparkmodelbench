@@ -901,6 +901,57 @@ class FamilyRankingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing maintainer family"):
             lb.rank_families([row("alias", 99, True)], registry, True)
 
+    def test_latest_release_supersedes_older_versions_regardless_of_score(self):
+        from leaderboard import build as lb
+        registry = {"packages": {"pkg-a": "fam", "pkg-b": "fam"}, "precision_modes": []}
+        def row(rid, package, date, display, score):
+            return dict(id=rid, package=package, date=date, engine_display=display,
+                        composite={"total_exact": score}, badges={"unchanged": False},
+                        model_family="m", tp_tier="t", is_current_best=True)
+
+        # Newer date retires a higher-scoring older release of the same package.
+        runs = [
+            row("old-high", "pkg-a", "2026-12-26", "Engine v0.7.1", 95.0),
+            row("new-lower", "pkg-a", "2026-12-31", "Engine v0.8.1", 90.0),
+        ]
+        lb.rank_families(runs, registry, True)
+        self.assertEqual([r["is_current_best"] for r in runs], [False, True])
+        self.assertEqual([r["is_latest_release"] for r in runs], [False, True])
+        self.assertEqual(runs[0]["superseded_by"], "new-lower")
+
+        # Higher same-day semver (and final release over rc) retires the earlier same-day release.
+        runs = [
+            row("rc", "pkg-a", "2027-01-01", "SparkOmni 0.4.4-rc.1", 96.0),
+            row("v043", "pkg-a", "2027-01-01", "SparkOmni 0.4.3", 95.0),
+            row("v044", "pkg-a", "2027-01-01", "SparkOmni 0.4.4", 91.0),
+        ]
+        lb.rank_families(runs, registry, True)
+        self.assertEqual([r["is_current_best"] for r in runs], [False, False, True])
+        self.assertEqual([r["is_latest_release"] for r in runs], [False, False, True])
+        self.assertEqual(runs[1]["superseded_by"], "v044")
+
+        # Across distinct packages in one family, each contributes only its latest release;
+        # the higher-scoring active package wins, and an archived run cannot come back.
+        runs = [
+            row("a-old", "pkg-a", "2026-12-20", "PkgA v1.0.0", 99.0),
+            row("a-new", "pkg-a", "2026-12-30", "PkgA v2.0.0", 85.0),
+            row("b-cur", "pkg-b", "2026-12-25", "PkgB v1.0.0", 90.0),
+        ]
+        lb.rank_families(runs, registry, True)
+        self.assertEqual([r["is_latest_release"] for r in runs], [False, True, True])
+        self.assertEqual([r["is_current_best"] for r in runs], [False, False, True])
+        self.assertEqual(runs[0]["superseded_by"], "b-cur")
+        self.assertEqual(runs[1]["superseded_by"], "b-cur")
+
+        # Same-date, same-version legacy configs remain tied and break ties by score.
+        runs = [
+            row("cfg-24g", "pkg-a", "2026-12-30", "Tessera 0.8.25 · 24g", 76.8),
+            row("cfg-48g", "pkg-a", "2026-12-30", "Tessera 0.8.25 · 48g", 70.4),
+        ]
+        lb.rank_families(runs, registry, True)
+        self.assertEqual([r["is_latest_release"] for r in runs], [True, True])
+        self.assertEqual([r["is_current_best"] for r in runs], [True, False])
+
 
 class PrecisionPolicyTest(unittest.TestCase):
     def test_precision_contradictions_need_evidence(self):

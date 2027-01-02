@@ -753,6 +753,51 @@ def load_and_validate_run(run_dir: Path, require_attempts=False):
     return compiled, errors
 
 
+def release_version_key(engine_display: str):
+    """Extract a sortable release version from engine_display for same-day release ordering.
+
+    Returns (kind, version_tuple, is_final, rc_num):
+      - Semver-like X.Y.Z or X.Y (optional leading v, optional -rc.N / rcN): kind=2
+      - Single-number release tag like v4, v7, r8: kind=1
+      - No recognizable version tag: kind=0
+    """
+    text = engine_display or ""
+    m = re.search(r"(?i)(?:^|[\s(])v?(\d+\.\d+(?:\.\d+)?)(?:[-.]?rc\.?(\d+))?(?![\d.])", text)
+    if m:
+        parts = tuple(int(p) for p in m.group(1).split("."))
+        if len(parts) == 2:
+            parts = parts + (0,)
+        if m.group(2) is not None:
+            return (2, parts, 0, int(m.group(2)))
+        return (2, parts, 1, 0)
+    m = re.search(r"(?i)(?:^|[\s(])(?:v|r)(\d+)(?![\d.])", text)
+    if m:
+        return (1, (int(m.group(1)), 0, 0), 1, 0)
+    return (0, (), 1, 0)
+
+
+def latest_release_key(run):
+    """Order releases of the same package chronologically: newer date wins, then higher same-day version."""
+    return (run["date"], release_version_key(run.get("engine_display", "")))
+
+
+def latest_package_peers(runs):
+    """Keep only the latest release(s) per package within a peer group.
+
+    A newer release date, or a higher same-day release version, retires older versions
+    of the same package regardless of score. Legacy runs sharing the exact same date
+    and release version remain tied and are ordered by score.
+    """
+    by_pkg = {}
+    for run in runs:
+        by_pkg.setdefault(run["package"], []).append(run)
+    eligible = []
+    for pkg_runs in by_pkg.values():
+        newest = max(latest_release_key(r) for r in pkg_runs)
+        eligible.extend(r for r in pkg_runs if latest_release_key(r) == newest)
+    return eligible
+
+
 def rank_families(runs, registry, require_families=False):
     """Apply board policy after scoring. Entry metadata cannot create a mode."""
     packages = registry["packages"]
@@ -774,9 +819,12 @@ def rank_families(runs, registry, require_families=False):
         key = run["model_family"], run["tp_tier"], family, mode
         groups.setdefault(key, []).append(run)
     for peers in groups.values():
-        winner = max(peers, key=lambda r: (r["composite"]["total_exact"], r["date"], r["id"]))
+        eligible = latest_package_peers(peers)
+        eligible_ids = {id(r) for r in eligible}
+        winner = max(eligible, key=lambda r: (r["composite"]["total_exact"], r["date"], r["id"]))
         for run in peers:
-            run.update(is_current_best=run is winner, history_count=len(peers) - 1,
+            run.update(is_latest_release=id(run) in eligible_ids,
+                       is_current_best=run is winner, history_count=len(peers) - 1,
                        superseded_by=None if run is winner else winner["id"])
 
 
@@ -870,23 +918,33 @@ def build(check_only=False, require_families=False, evidence_since=None):
         pkg_key = (r["model_family"], r["tp_tier"], r["package"])
         by_package.setdefault(pkg_key, []).append(r)
 
+    latest_by_package = {}
+    for pkg_key, pkg_runs in by_package.items():
+        newest = max(latest_release_key(r) for r in pkg_runs)
+        latest_by_package[pkg_key] = [r for r in pkg_runs if latest_release_key(r) == newest]
+
+    latest_ids = {id(r) for grp in latest_by_package.values() for r in grp}
+    for r in runs:
+        r["is_current_best"] = id(r) in latest_ids
+
     def _exact_total(run):
         comp = run["composite"]
         return comp.get("total_exact", comp["total"])
 
     def _select_packages():
-        for pkg_runs in by_package.values():
-            winner = max(pkg_runs, key=lambda r: (_exact_total(r), r["date"], r["id"]))
+        for pkg_key, pkg_runs in by_package.items():
+            candidates = latest_by_package[pkg_key]
+            winner = max(candidates, key=lambda r: (_exact_total(r), r["date"], r["id"]))
             for r in pkg_runs:
                 r["history_count"] = len(pkg_runs) - 1
                 r["is_current_best"] = r is winner
                 r["superseded_by"] = None if r is winner else winner["id"]
 
-    # Seed the cohort without comparing times. A package with many archived
-    # versions must not get extra votes in the first set of task medians.
-    _score_runs({})
+    # Seed the cohort without comparing times, using only latest releases as anchors so
+    # superseded versions never distort serving anchors or win package selection.
+    _score_runs({}, active_only_anchors=True)
     _select_packages()
-    _score_runs(task_references(runs))
+    _score_runs(task_references(runs), active_only_anchors=True)
     _select_packages()
 
     # Publish current and historical runs on the same active-only scale.

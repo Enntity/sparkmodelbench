@@ -129,6 +129,7 @@ function toEngine(run) {
   const engine = {
     id: run.id, model: run.model_family, tier: Number(run.tp_tier.match(/^tp(\d+)/)[1]),
     full: run.engine_display, variant: run.model_display, archived: run.is_current_best === false,
+    isLatest: run.is_latest_release !== false,
     setup: [run.precision_short, device === "DGX Spark" ? "" : device, clock, run.engine_vendor === "Enntity" ? "Made by Enntity" : ""].filter(Boolean).join(" · "),
     support: support(run), base: run.base_engine || "", unavailable, source, receipts, card: https(run.card_url),
     reference: access === "reference" ? https(run.source_url) : null,
@@ -159,9 +160,14 @@ function nameEngines(engines) {
 }
 
 // Select within the eligible runs before selecting family representatives. Never mutate overall ranks.
+// Superseded older releases of a package cannot beat its latest release in category tabs either.
 function categoryRuns(runs) {
+  const latestByPkg = new Set();
+  for (const e of runs) if (e.isLatest) latestByPkg.add(`${e.familyKey}\0${e.package}`);
+  const eligible = (e) => e.isLatest || !latestByPkg.has(`${e.familyKey}\0${e.package}`);
   const seen = new Set();
-  const rows = [...runs].sort((a, b) => b.exact - a.exact || b.date.localeCompare(a.date) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+  const rows = [...runs]
+    .sort((a, b) => Number(eligible(b)) - Number(eligible(a)) || b.exact - a.exact || b.date.localeCompare(a.date) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
     .map((e) => {
       const key = e.familyKey, archived = seen.has(key);
       seen.add(key);
