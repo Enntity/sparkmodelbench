@@ -117,7 +117,7 @@ def main():
             entry_path = args.supplement_result.parent / "entry.json"
             if entry_path.is_file():
                 submitted = json.loads(entry_path.read_text())
-                if submitted.get("model_family") in responses.BANKS:
+                if responses.has_bank(submitted):
                     p.error("use verify_answers.py for this model")
                 pinned = submitted.get("build_revision")
                 if pinned and pinned != args.build_revision:

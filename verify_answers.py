@@ -47,6 +47,8 @@ def verify(folder, client, revision=None):
     raw = (folder / "result.json").read_bytes()
     result = json.loads(raw)
     family = entry["model_family"]
+    if not responses.has_bank(entry):
+        raise ValueError("no shared answer bank for this checkpoint")
     responses.reference(family)
     pinned = entry.get("build_revision")
     revision = revision or pinned

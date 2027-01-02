@@ -134,6 +134,16 @@ class AnswerTest(unittest.TestCase):
 
 
 class PublishedReferences(unittest.TestCase):
+    def test_1214_only(self):
+        bank = r.reference(r.DS1214)
+        self.assertEqual(bank["checkpoint"], "deepseek-ai/DeepSeek-V4.1-Flash-1214")
+        self.assertEqual(bank["revision"], "1589ebaad349c28fa53ee02584ff0b48c1728522")
+        self.assertEqual(bank["requests"], list(r.requests_for_candidate(r.DS1214)))
+        self.assertTrue(all(q["chat_template_kwargs"] == {"enable_thinking": False}
+                            for q in bank["requests"]))
+        self.assertTrue(r.has_bank(dict(model_family=r.DS1214, id="example-1214")))
+        self.assertFalse(r.has_bank(dict(model_family=r.DS1214, id="deepseek-v41-flash-beastllama-p17-tp2")))
+
     def test_published(self):
         for family in r.BANKS:
             with self.subTest(family=family):
