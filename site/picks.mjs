@@ -247,7 +247,7 @@ export function readLink(search, board) {
   const params = new URLSearchParams(search);
   const engine = (name) => board.byId.get(params.get(name)), asked = params.get("for");
   const filter = params.get("weights");
-  const qualified = filter === "qualified" || (!OFFICIAL.includes(filter) && filter !== "all" && !engine("run") && !engine("left"));
+  const qualified = filter === "qualified";
   const eligible = board.groups.filter((g) => g.qualified.some((e) => !e.archived));
   const source = qualified && eligible.length && !params.has("model") && !params.has("tier")
     ? { groups: eligible.slice().sort((a, b) => b.qualified.filter((e) => !e.archived).length - a.qualified.filter((e) => !e.archived).length) } : board;
@@ -312,7 +312,7 @@ function races(use, left, rival) {
 
 function reasonFor(use, list, tier, official, qualified) {
   const [top, next] = list, { value, show, say } = USES[use];
-  if (!next) return `It’s the only engine ${qualified ? "meeting the default requirements" : official ? "running the official weights" : "tested for this model"} on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
+  if (!next) return `It’s the only engine ${qualified ? "meeting the Qualified requirements" : official ? "running the official weights" : "tested for this model"} on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
   if (use === "everything") {
     const near = list.filter((e) => e !== top && top.index - e.index < 1.05).length;
     return near

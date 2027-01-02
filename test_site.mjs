@@ -917,15 +917,30 @@ test("Qualified gates are inclusive, evidence-based and independent of score", (
   assert.deepEqual(qualification(r, null, ["M-1"]).gaps, ["reviewed decode fidelity"]);
 });
 
-test("Qualified defaults, feed, picker, category links and empty boards agree on both scores", () => {
+test("the leaderboard and picker default to All engines and preserve explicit category links", () => {
   for (const preview of [false, true]) {
-    const b = loadBoard(data, preview), state = readBoard("", b), feed = latest(b, state);
+    const b = loadBoard(data, preview);
+    for (const [read, write] of [[readBoard, writeBoard], [readLink, writeLink]]) {
+      assert.deepEqual(read("", b), read("?weights=all", b));
+      for (const category of ["all", "qualified", "official"]) {
+        const state = read("?weights=" + category, b);
+        const link = scoreLink(write(state), preview);
+        assert.equal(new URLSearchParams(link).get("weights"), category);
+        assert.deepEqual(read(link, b), state);
+      }
+    }
+    assert.equal(latest(b, readBoard("", b)).length, b.groups.flatMap((g) => g.engines).length);
+  }
+});
+
+test("Qualified feed, picker, category links and empty boards agree on both scores", () => {
+  for (const preview of [false, true]) {
+    const b = loadBoard(data, preview), state = readBoard("?weights=qualified", b), feed = latest(b, state);
     assert.ok(state.qualified && feed.length && feed.length < current.length);
     assert.equal(boardView(b, state).counts.qualified, feed.length);
-    assert.equal(latest(b, readBoard("?weights=all", b)).length, b.groups.flatMap((g) => g.engines).length);
-    assert.ok(view(b, readLink("", b)).top.qualification.gaps.length === 0);
+    assert.ok(view(b, readLink("?weights=qualified", b)).top.qualification.gaps.length === 0);
     for (const { model, tier, qualified } of b.groups) {
-      const route = readBoard("?view=leaderboard&model=" + encodeURIComponent(model) + "&tier=tp" + tier, b);
+      const route = readBoard("?view=leaderboard&weights=qualified&model=" + encodeURIComponent(model) + "&tier=tp" + tier, b);
       const table = boardView(b, route), choice = view(b, { ...route, use: "everything" });
       const ids = qualified.filter((e) => !e.archived).map((e) => e.id);
       assert.deepEqual(table.sections.flatMap((s) => s.rows.map((r) => r.engine.id)), ids);
