@@ -1458,8 +1458,11 @@ class PrecisionPolicyTest(unittest.TestCase):
             dest = folder / 'references' / (slug + '.json')
             buckets = manifest['models'][model]
             manifest['models'] = {model: buckets}
-            pins = manifest['independent_runs']
             starts = list(buckets['short']['runs'])
+            # The fixture copies only this model's receipts.
+            pins = manifest['independent_runs'] = {
+                name: manifest['independent_runs'][name] for name in starts
+            }
             for name in starts:
                 file = name + '.json'
                 (folder / 'references' / file).write_bytes((root / 'references' / file).read_bytes())

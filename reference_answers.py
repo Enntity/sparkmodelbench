@@ -11,7 +11,7 @@ from verify_answers import Client
 
 def final_choice(choice, family):
     """Split the raw MiniCPM reasoning frame at the pinned template delimiter."""
-    if family != responses.MINICPM:
+    if family not in (responses.MINICPM, responses.MINI5):
         return choice
     message = choice["message"]
     raw = message.get("content") or ""
@@ -26,6 +26,8 @@ def visible_tokens(choice):
     """Keep only complete generated tokens for final content, never the reasoning prefix."""
     text = choice["message"]["content"].encode()
     terminators = {b"<|content_model_end_sampling|>", b"<|end_message|>", b"<|im_end|>", b"</s>"}
+    # The Muse Glimmer generation config specifies both turn and text end IDs.
+    terminators.update({b"<|end_of_text|>", b"<|eot|>"})
     tokens = []
     remaining = len(text)
     for token in reversed(choice["logprobs"]["content"]):

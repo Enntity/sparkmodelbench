@@ -12,15 +12,19 @@ QWEN = "Qwen4-35B-A3B"
 NEMO = "NemoChonk-Nano-95B-A7B-Preview"
 DS1214 = "DeepSeek-V4.1-Flash"
 MINICPM = "MiniCPM-o-5.5"
+GLIMMER = "Muse-Glimmer-1.5-30B"
+MINI5 = "MiniCPM5-15B-A2.5B"
 
 
 def cases(family):
     """Keep expected answers out of requests. No model-generated answer key."""
-    if family not in (INK, QWEN, NEMO, MINICPM, DS1214):
+    if family not in (INK, QWEN, NEMO, MINICPM, DS1214, GLIMMER, MINI5):
         raise ValueError("unsupported response model")
     mode = {INK: {"chat_template_kwargs": {"reasoning_effort": 0.0}},
             DS1214: {"chat_template_kwargs": {"enable_thinking": False}},
             MINICPM: {"chat_template_kwargs": {"enable_thinking": True}},
+            MINI5: {"chat_template_kwargs": {"enable_thinking": True}},
+            GLIMMER: {"reasoning_effort": "low"},
             QWEN: {"reasoning_effort": "low"},
             NEMO: {"reasoning_effort": "low"}}[family]
     for size in (0, 768):
@@ -30,8 +34,8 @@ def cases(family):
             keys = (105, 382, 641)
             rows = range(size) if size else keys
             table = "".join(f"{i}: {code(i)}\n" for i in rows)
-            if task == 2:
-                # Keep each key and value explicitly paired through the stack operation.
+            if task == 2 or (family == MINI5 and task == 0):
+                # Label pairs for the stack operation and the MiniCPM5 lookup.
                 table = "".join(f"[key={i}, value={code(i)}]\n" for i in rows)
             if family == NEMO and size and task == 3:
                 table = "".join(f'{code(i)} is the value for key {i}.\n' for i in rows)
@@ -75,6 +79,8 @@ BASE = Path(__file__).parent
 FILE = "answers.json"
 REVIEWS = json.loads((BASE / "answer_reviews.json").read_text())
 BANKS = {
+    MINI5: ('MiniCPM5-15B-A2.5B-answers-v3.json', 'f487f9aa8b764af7fdb369a355b8bca46b63b0bd84489f9bff06795a7ec34042'),
+    GLIMMER: ('Muse-Glimmer-1.5-30B-answers-v3.json', '63618c49373e618eb76c1616a6e76011cafeccfa618d19ce27e383c4e1165b73'),
     DS1214: ('DeepSeek-V4.1-Flash-1214-answers-v3.json', '2b769e0669f23eec6a6d351335f815c5d5bf7b8ae43a1d23ea2ae7601cb8984f'),
     MINICPM: ('MiniCPM-o-5.5-answers-v3.json', '8a89ef866ee068c11f4007e59bdf00bc9703416e4ddd12a390ae840382ad699d'),
     INK: ('Inkling-2-Mini-answers-v3.json', '283f4782e776a41c0d7c6500abe080466939d7a268ff686dc72d6ecae20b61b9'),

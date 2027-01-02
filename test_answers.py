@@ -18,6 +18,7 @@ class MiniCPMFrame(unittest.TestCase):
         tokens = [dict(bytes=[x], logprob=-0.2) for x in raw.encode()]
         choice = dict(message=dict(content=raw), logprobs=dict(content=tokens))
         visible = final_choice(choice, r.MINICPM)
+        self.assertEqual(final_choice(choice, r.MINI5), visible)
         self.assertEqual(visible["message"]["content"], text)
         self.assertEqual(visible_tokens(visible), tokens[-len(text):])
         self.assertEqual(choice["message"]["content"], raw)
@@ -26,7 +27,8 @@ class MiniCPMFrame(unittest.TestCase):
     def test_incomplete_or_ambiguous_frame_is_unusable(self):
         for text in ("2", "steps</think>\n2", "a</think>\n\nb</think>\n\n2", None):
             choice = dict(message=dict(content=text))
-            self.assertIsNone(final_choice(choice, r.MINICPM)["message"]["content"])
+            for family in (r.MINICPM, r.MINI5):
+                self.assertIsNone(final_choice(choice, family)["message"]["content"])
 
 
 class Endpoint:
@@ -144,6 +146,22 @@ class PublishedReferences(unittest.TestCase):
         self.assertTrue(r.has_bank(dict(model_family=r.DS1214, id="example-1214")))
         self.assertFalse(r.has_bank(dict(model_family=r.DS1214, id="deepseek-v41-flash-beastllama-p17-tp2")))
 
+    def test_prompt_and_answer_captures_share_three_launches(self):
+        from leaderboard import policy
+        manifest = json.loads((r.BASE / "nll_references.json").read_text())
+        for family in (r.GLIMMER, r.MINI5):
+            with self.subTest(family=family):
+                bank = r.reference(family)
+                self.assertEqual(bank["requests"], list(r.requests_for_candidate(family)))
+                self.assertTrue(all(request.get("temperature") == 0 for request in bank["requests"]))
+                buckets = manifest["models"][family]
+                self.assertEqual(buckets["short"]["runs"], buckets["long_32k"]["runs"])
+                for name, start in zip(buckets["short"]["runs"], bank["starts"], strict=True):
+                    source = policy.independent_nll(name, manifest["independent_runs"][name])
+                    self.assertEqual(source["launch"], start["launch"])
+                    for field in ("checkpoint", "revision", "image", "runtime", "command", "hardware"):
+                        self.assertEqual(source[field], bank[field])
+
     def test_published(self):
         for family in r.BANKS:
             with self.subTest(family=family):
@@ -158,6 +176,8 @@ class TraceTest(unittest.TestCase):
                         logprobs=dict(content=[dict(bytes=list(piece), logprob=-0.5) for piece in pieces]))
         traced = visible_tokens(choice(b"private", b"y", b"es", b"<|content_model_end_sampling|>"))
         self.assertEqual([bytes(t["bytes"]) for t in traced], [b"y", b"es"])
+        for end in (b"<|eot|>", b"<|end_of_text|>"):
+            self.assertEqual(visible_tokens(choice(b"y", b"es", end)), traced)
         for invalid in [(b"yes", b"junk"), (b"prefixyes",), (b"es",), ()]:
             with self.assertRaises(ValueError):
                 visible_tokens(choice(*invalid))
