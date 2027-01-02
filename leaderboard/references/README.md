@@ -1,8 +1,14 @@
 # Shared answer references
 
-Each linked JSON contains the upstream file manifest, launch command, immutable image, request bodies and visible outputs. The SHA-256 of the entire file is pinned in [responses.py](../responses.py) and in every comparison. The launch ID hashes the container ID. The first server returns token bytes and log probabilities. Two more servers answer without tracing. All 24 answers must match the independent key exactly, including case, punctuation and a normal stop.
+Each linked JSON contains the upstream file manifest, launch command, immutable image, request bodies and visible outputs. The SHA-256 of the entire file is pinned in [responses.py](../responses.py) and in every comparison. The launch ID hashes the container ID. The first process returns token bytes and log probabilities. Two more processes answer without tracing. All 24 answers must match the independent key exactly, including case, punctuation and a normal stop.
 
 See [Protocol 6](../../docs/protocol6.md#shared-answer-references) for reproduction and the one-command supplement. The active comparison uses answers-v3. Changes to the prompts or checkpoint require a new version and fresh comparisons. The test covers eight public, constrained tasks. Scores are specific to the model and workload. A result at one client says nothing about four-client behavior.
+
+## DeepSeek-V4.1-Flash-1214
+
+[Reference and all three passes](DeepSeek-V4.1-Flash-1214-answers-v3.json) · [DeepSeek's pinned checkpoint](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) · [GB10 capture and replay](ds41f1214/README.md).
+
+Three independent starts of DeepSeek's Python reference returned 24 exact answers with normal stops. Each pass generated the same 94 visible tokens across eight prompts. The longest input used 8,159 tokens. Use chat mode with thinking disabled. This reference applies to the 1214 checkpoint only.
 
 ## Inkling-2-Mini
 

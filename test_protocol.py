@@ -796,7 +796,7 @@ class SparkIndexPreviewTest(unittest.TestCase):
             (path / "meta.json").write_text(json.dumps(meta))
             (path / "execution.json").write_text(json.dumps(dict.fromkeys(p6.FIELDS, "fixture")))
             revision = "a"*40
-            profile = "DeepSeek-V4.1-Flash"
+            profile = "DaisyRose-27B"  # exercise the unbanked visible-v2 workflow
             skip = [a for k in capabilities.PROFILES[profile]["requires"]
                     for a in ("--skip-feature", k)]
             def cli(*args):

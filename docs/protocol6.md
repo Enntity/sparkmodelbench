@@ -37,7 +37,9 @@ Every engine for a given target faces the same eight tasks. Four short prompts c
 
 Use the same reasoning level throughout a family. Qwen4 and NemoChonk use `reasoning_effort="low"`. [MiniCPM-o 5.5](../leaderboard/references/minicpmo55) uses the original BF16 language backbone for its text reference. Both servers receive `chat_template_kwargs.enable_thinking=true`. Inkling uses the template's zero level. The original reference uses numeric `chat_template_kwargs.reasoning_effort=0.0` and the candidate request uses `"none"` because some APIs only accept strings. The pinned Inkling template explicitly renders both as `Thinking effort level: 0`. All allow 3,072 generated tokens, including any private reasoning.
 
-The reference generates one answer at a time. There is no reference speed run. Each published file pins the original checkpoint, tokenizer and template files, runtime image, launch options, hardware, request bodies, visible answers and token bytes. Reproduce the server with the listed image and command, using the pinned checkpoint directory at the listed path. Run one pass with `--trace`, then restart the server twice with identical settings and run a plain pass on each.
+The reference generates one answer at a time. There is no reference speed run. Each published file pins the original checkpoint, tokenizer and template files, runtime image, launch options, hardware, request bodies, visible answers and token bytes. [DeepSeek-V4.1-Flash-1214](../leaderboard/references/ds41f1214) uses DeepSeek’s Python inference code with its native chat encoder and thinking off. Use the linked offline recipe for its three processes. Candidate servers receive `chat_template_kwargs.enable_thinking=false`.
+
+For HTTP references, reproduce the server with the listed image and command, using the pinned checkpoint directory at the listed path. Run one pass with `--trace`, then restart the server twice with identical settings and run a plain pass on each.
 
 ```sh
 python3 reference_answers.py "$FAMILY" --base-url "$URL" --trace --out trace.jsonl

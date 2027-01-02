@@ -469,6 +469,8 @@ def answers_evidence(source, raw, entry, result):
     if result.get("protocol", {}).get("version") == 6:
         disclosure(result["execution"])
     family, model = entry["model_family"], result["model"]
+    if not responses.has_bank(entry):
+        raise ValueError("no shared answer bank for this checkpoint")
     bank = responses.reference(family)
     name, pin = responses.BANKS[family]
     revision = receipt["build_revision"]

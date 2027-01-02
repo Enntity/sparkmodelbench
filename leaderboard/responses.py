@@ -10,14 +10,16 @@ PROBE = "answers-v3"
 INK = "Inkling-2-Mini"
 QWEN = "Qwen4-35B-A3B"
 NEMO = "NemoChonk-Nano-95B-A7B-Preview"
+DS1214 = "DeepSeek-V4.1-Flash"
 MINICPM = "MiniCPM-o-5.5"
 
 
 def cases(family):
     """Keep expected answers out of requests. No model-generated answer key."""
-    if family not in (INK, QWEN, NEMO, MINICPM):
+    if family not in (INK, QWEN, NEMO, MINICPM, DS1214):
         raise ValueError("unsupported response model")
     mode = {INK: {"chat_template_kwargs": {"reasoning_effort": 0.0}},
+            DS1214: {"chat_template_kwargs": {"enable_thinking": False}},
             MINICPM: {"chat_template_kwargs": {"enable_thinking": True}},
             QWEN: {"reasoning_effort": "low"},
             NEMO: {"reasoning_effort": "low"}}[family]
@@ -73,11 +75,18 @@ BASE = Path(__file__).parent
 FILE = "answers.json"
 REVIEWS = json.loads((BASE / "answer_reviews.json").read_text())
 BANKS = {
+    DS1214: ('DeepSeek-V4.1-Flash-1214-answers-v3.json', '2b769e0669f23eec6a6d351335f815c5d5bf7b8ae43a1d23ea2ae7601cb8984f'),
     MINICPM: ('MiniCPM-o-5.5-answers-v3.json', '8a89ef866ee068c11f4007e59bdf00bc9703416e4ddd12a390ae840382ad699d'),
     INK: ('Inkling-2-Mini-answers-v3.json', '283f4782e776a41c0d7c6500abe080466939d7a268ff686dc72d6ecae20b61b9'),
     QWEN: ('Qwen4-35B-A3B-answers-v3.json', 'f34b677d8d259b028e598f2527a7e0a06ef83aed055aeb8096d31e85c2dfc01b'),
     NEMO: ('NemoChonk-Nano-95B-A7B-Preview-answers-v3.json', 'dd4fdfb81b74e21d755f1c7c136ad7f48ffe9082e5f776df8aac9183486181d5'),
 }
+
+
+def has_bank(entry):
+    # This historical submission predates 1214 and shares its board family.
+    return (entry.get("model_family") in BANKS
+            and entry.get("id") != "deepseek-v41-flash-beastllama-p17-tp2")
 
 
 def sha(raw):
