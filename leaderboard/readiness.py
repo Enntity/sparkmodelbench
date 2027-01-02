@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from . import capabilities, protocol6, responses
+from . import capabilities, policy, protocol6, responses
 
 LANES = ("decode", "prefill", "c4", "quality", "needles", "fidelity", "concurrency")
 DISPLAY = {"MiniCPM-o-5.5": "MiniCPM-o 5.5", "Nemotron 3.5 Bolt 74B-A9B": "Nemotron 3.5 Bolt 74B-A9B (24GB)"}
@@ -25,16 +25,23 @@ def report(folder, display=None):
             missing.append(f"{lane} lane failed or omitted")
     if lanes.get("prefill") and not any("cold" in r for r in lanes["prefill"].values()):
         missing.append("no exact prefill measurements")
+    if lanes.get("c4") and not (folder / "c4-0.json").is_file():
+        missing.append("missing C4 warmup")
     if lanes.get("c4") and "c4" not in result["errors"]:
         try:
             protocol6.timeline(folder, result)
         except (ValueError, KeyError, IndexError, TypeError, OSError):
             missing.append("check C4 event receipts")
+    summary["features"] = {}
     for feature in profile["requires"]:
         if not receipt["checks"].get(feature):
+            summary["features"][feature] = "skipped"
             missing.append(f"{feature} skipped or unavailable")
         elif not capabilities.replay(feature, receipt, result["model"], context):
+            summary["features"][feature] = "check evidence"
             missing.append(f"{feature} needs review or supplemental evidence")
+        else:
+            summary["features"][feature] = "probe passed"
     if not context:
         references.append("native context unknown")
     elif (result["appliance"].get("context_limit") or 0) < context:
@@ -63,6 +70,7 @@ def report(folder, display=None):
     summary["prompt_reference_display"] = display
     manifest = json.loads(Path(__file__).with_name("nll_references.json").read_text())
     anchors = manifest["models"].get(display, {})
+    summary["prompt_deltas"] = {}
     for key in ("short", "long_32k"):
         fid = lanes.get("fidelity", {})
         row = fid.get(key) or {}
@@ -72,11 +80,13 @@ def report(folder, display=None):
             missing.append(f"{key} prompt logprobs missing or non-finite")
         elif key in anchors:
             delta = round(round(row["mean_nll"], 4) - anchors[key]["nll"], 4)
-            if delta > .015:
+            summary["prompt_deltas"][key] = delta
+            if delta > policy.NLL_TOLERANCE:
                 below.append(f"{key} prompt delta {delta:+.4f} exceeds +0.015")
 
     source = folder / "generation.json"
-    if name in responses.BANKS:
+    generation = json.loads(source.read_text())
+    if generation.get("probe") == responses.PROBE:
         entry = dict(id="", model_family=name, build_revision=receipt["build_revision"])
         data = protocol6.answers_evidence(source, raw, entry, result)
         summary["decode"] = data["profiles"]
@@ -87,8 +97,11 @@ def report(folder, display=None):
             elif score < .9:
                 below.append(f"{load} client decode agreement {score:.2%} below 90%")
     else:
-        references.append("no shared decode key yet (not a Qualified blocker)")
-        checks = protocol6.readiness(json.loads(source.read_text())["generation"])
+        if name in responses.BANKS:
+            missing.append("existing decode capture uses a different probe, check for an answers-v3 supplement")
+        else:
+            references.append("no shared decode key yet (other Qualified checks apply)")
+        checks = protocol6.readiness(generation["generation"])
         summary["decode"] = checks
         for load, row in checks.items():
             if row["paired"] != row["expected"] or not row["overlap"]:
@@ -98,6 +111,10 @@ def report(folder, display=None):
 
 def show(summary):
     print("Qualified / SparkIndex 2.4 evidence check · provisional, maintainer review required")
+    print("  Prompt baseline ·", summary["prompt_reference_display"], summary["prompt_deltas"])
+    for load, row in summary["decode"].items():
+        if row.get("agreement") is not None:
+            print(f"  {load} client decode agreement · {row['agreement']:.2%}")
     for key, label in (("evidence_gaps", "Check before shutdown"), ("below_threshold", "Measured limitation"),
                        ("reference_gaps", "Reference pending")):
         for issue in summary[key]:

@@ -91,6 +91,7 @@ def main():
         p.error("specify --capabilities PROFILE")
     dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
                                      "run.py", "leaderboard/feature_probes.py", "leaderboard/readiness.py",
+                                     "leaderboard/policy.py", "leaderboard/nll_references.json",
                                      "leaderboard/protocol6.py", "leaderboard/responses.py", "protocol5.json", "leaderboard/decode5.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
                                      "fidelity.py", "needles.py", "fidelity_corpus.json"])
     if dirty:
