@@ -987,6 +987,7 @@ def build(check_only=False, require_families=False, evidence_since=None):
         "schema_version": 8,
         "badge_thresholds": {"yellow_above": policy.NLL_TOLERANCE, "red_above": policy.NLL_RED},
         "reference_lines": reference_lines,
+        "answer_reference_models": sorted(protocol6.responses.BANKS),
         "scoring_version": "2.3",
         "protocol_version": json.loads((ROOT / "protocol.json").read_text())["version"],
         "scoring_weights": SCORING_WEIGHTS,

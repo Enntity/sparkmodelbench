@@ -173,14 +173,34 @@ function categoryRuns(runs) {
   return rows;
 }
 
+// A category only selects candidates. It never recalculates SparkIndex.
+export function qualification(run, score, banks) {
+  const { quality, needles, decode, fidelity } = run.metrics;
+  const gaps = [];
+  const enough = (passed, total) => total > 0 && passed >= 0.9 * total;
+  if (run.capabilities?.status !== "complete") gaps.push("full feature support");
+  if (!enough(quality?.passed, quality?.total)) gaps.push("task accuracy");
+  if (!enough(needles?.passed, needles?.total) || !needles?.depths_total || needles.depths_run !== needles.depths_total) gaps.push("retrieval");
+  const gates = ["code", "prose", "structured"].map((k) => decode?.[k]);
+  if (!gates.every((g) => g?.gate_total > 0) ||
+      !enough(gates.reduce((n, g) => n + g.gate_passed, 0), gates.reduce((n, g) => n + g.gate_total, 0))) gaps.push("completion");
+  if (!fidelity?.supported || fidelity.long_32k_status !== "verified" || fidelity.non_finite ||
+      ![fidelity.short_delta_nll, fidelity.long_32k_delta_nll].every((n) => Number.isFinite(n) && n <= 0.015)) gaps.push("prompt fidelity");
+  const reference = banks?.includes(run.model_family), gen = score?.generation;
+  if (reference !== false && !(score?.measured_decode === 2 && gen?.status === "reviewed" &&
+      gen.probe === "answers-v3" && ["1", "4"].every((w) => gen.profiles?.[w]?.agreement >= 0.9))) gaps.push("reviewed decode fidelity");
+  return { gaps, noReference: reference === false };
+}
+
 export function category(group, state) {
-  return state.official ? group.official : group.all;
+  return state.official ? group.official : state.qualified ? group.qualified : group.all;
 }
 
 // The compiler selects representatives independently for each scoring version.
 export function loadBoard(data, preview = false) {
   const engines = data.runs.map((run) => {
     const e = toEngine(run);
+    e.qualification = qualification(run, data.sparkindex_24?.[run.id], data.answer_reference_models);
     if (!preview) return e;
     const score = data.sparkindex_24[run.id];
     return { ...e, raw: e.index, preview: score, index: score.total,
@@ -197,6 +217,7 @@ export function loadBoard(data, preview = false) {
     nameEngines(g.engines);
     const runs = engines.filter((e) => e.model === g.model && e.tier === g.tier);
     g.all = runs;
+    g.qualified = categoryRuns(runs.filter((e) => !e.qualification.gaps.length));
     g.official = categoryRuns(runs.filter((e) => e.weights.official));
     g.published = categoryRuns(runs.filter((e) => e.weights.published)).filter((e) => !e.archived);
   }
@@ -225,14 +246,19 @@ const best = (engines) => ranked(engines, "everything")[0];
 export function readLink(search, board) {
   const params = new URLSearchParams(search);
   const engine = (name) => board.byId.get(params.get(name)), asked = params.get("for");
-  const { model, tier } = engine("run") || nearest(board, params.get("model"), Number(params.get("tier")?.slice(2)));
-  return { model, tier, use: Object.hasOwn(USES, asked) ? asked : "everything", official: OFFICIAL.includes(params.get("weights")), run: engine("run")?.id || null, left: engine("left")?.id || null };
+  const filter = params.get("weights");
+  const qualified = filter === "qualified" || (!OFFICIAL.includes(filter) && filter !== "all" && !engine("run") && !engine("left"));
+  const eligible = board.groups.filter((g) => g.qualified.some((e) => !e.archived));
+  const source = qualified && eligible.length && !params.has("model") && !params.has("tier")
+    ? { groups: eligible.slice().sort((a, b) => b.qualified.filter((e) => !e.archived).length - a.qualified.filter((e) => !e.archived).length) } : board;
+  const { model, tier } = engine("run") || nearest(source, params.get("model"), Number(params.get("tier")?.slice(2)));
+  return { model, tier, ...(qualified && { qualified }), use: Object.hasOwn(USES, asked) ? asked : "everything", official: OFFICIAL.includes(params.get("weights")), run: engine("run")?.id || null, left: engine("left")?.id || null };
 }
 
-export function writeLink({ model, tier, use, official, run, left }) {
+export function writeLink({ model, tier, use, official, qualified, run, left }) {
   const params = new URLSearchParams({ model, tier: "tp" + tier });
   if (use !== "everything") params.set("for", use);
-  if (official) params.set("weights", "official");
+  params.set("weights", official ? "official" : qualified ? "qualified" : "all");
   if (run) params.set("run", run);
   if (left) params.set("left", left);
   return "?" + params;
@@ -284,9 +310,9 @@ function races(use, left, rival) {
 
 /* The answer. */
 
-function reasonFor(use, list, tier, official) {
+function reasonFor(use, list, tier, official, qualified) {
   const [top, next] = list, { value, show, say } = USES[use];
-  if (!next) return `It’s the only engine ${official ? "running the official weights" : "tested for this model"} on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
+  if (!next) return `It’s the only engine ${qualified ? "meeting the default requirements" : official ? "running the official weights" : "tested for this model"} on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
   if (use === "everything") {
     const near = list.filter((e) => e !== top && top.index - e.index < 1.05).length;
     return near
@@ -356,15 +382,18 @@ export function view(board, state) {
   const { model, tier, use } = state, { value, show, max, head, label, field } = USES[use];
   const group = nearest(board, model, tier);
   const everyone = ranked(group.engines, use), exact = ranked(group.official.filter((e) => !e.archived), use);
-  const official = state.official && exact.length > 0, list = official ? exact : everyone, top = list[0];
-  const chosen = (id) => { const e = list.find((x) => x.id === id) || board.byId.get(id); return e?.model === top.model && e.tier === top.tier ? e : null; };
+  const official = state.official && exact.length > 0, qualified = state.qualified && !state.official;
+  const list = qualified ? ranked(group.qualified.filter((e) => !e.archived), use) : official ? exact : everyone;
+  if (!list.length) return { emptyCategory: true, rows: [] };
+  const top = list[0];
+  const chosen = (id) => { const e = list.find((x) => x.id === id) || (!qualified && board.byId.get(id)); return e?.model === top.model && e.tier === top.tier ? e : null; };
   const left = chosen(state.left) || top, other = (e) => e && e.id !== left.id;
-  const rival = [chosen(state.run), ...list, ...everyone].find(other) || null;
+  const rival = [chosen(state.run), ...list, ...(qualified ? [] : everyone)].find(other) || null;
   const shown = list.map((e) => (has(value(e)) ? show(value(e)) : null));
   const numbers = shown.map((s, i) => (s === null || unsound(list[i], field) ? null : Number(s.replace(/,/g, ""))));
   const most = max || Math.max(...numbers);
   return {
-    emptyCategory: state.official && !official, top, left, rival, reason: reasonFor(use, list, tier, official), weights: weightsFor(state, everyone, top, official, exact), cautions: [...cautionsFor(top), ...SPEEDS.filter((f) => top.stars[f]).map((f) => top.stars[f])],
+    emptyCategory: state.official && !official, top, left, rival, reason: reasonFor(use, list, tier, official, qualified), weights: weightsFor(state, everyone, top, official, exact), cautions: [...cautionsFor(top), ...SPEEDS.filter((f) => top.stars[f]).map((f) => top.stars[f])],
     footnotes: [left, rival].filter(Boolean).flatMap((e) => FACTS.filter((f) => e.stars[f.field]).map((f) => `* ${e.name}: ${e.stars[f.field]}`)),
     races: races(use, left, rival),
     facts: FACTS.map((f) => {
@@ -376,7 +405,7 @@ export function view(board, state) {
       const shares = f.better && has(a) && (has(b) || !rival) ? { top: share(a, b), rival: rival ? share(b, a) : 0 } : null;
       return { label: f.label, hint: f.hint, words: f.words, top: top_, rival: rival ? rival_ : "", shares, winner: gap > 0 ? "top" : gap < 0 ? "rival" : "" };
     }),
-    title: list.length === 1 ? `The one ${official ? "engine on official weights" : "engine tested"}` : `${official ? `${list.length} engines on official weights` : `All ${list.length} engines`}, ranked for ${label}`, head,
+    title: qualified ? `Qualified engines for ${label}` : list.length === 1 ? `The one ${official ? "engine on official weights" : "engine tested"}` : `${official ? `${list.length} engines on official weights` : `All ${list.length} engines`}, ranked for ${label}`, head,
     rows: list.map((engine, i) => ({
       engine, badges: badgeWords(engine), value: shown[i] === null ? "–" : starred(engine, field, shown[i]), share: numbers[i] === null ? 0 : numbers[i] / most,
       place: numbers[i] === null || list.length === 1 ? "–" : 1 + numbers.filter((n) => n !== null && n > numbers[i]).length,
@@ -387,14 +416,15 @@ export function view(board, state) {
 export function menu(kind, board, state) {
   const option = (label, note, current, units, next) => ({ label, note, current, units, state: { ...state, run: null, left: null, ...next } });
   const all = (g, where = "") => `${count(g.engines.length, "engine")} tested${where}`, some = (g) => g.official.filter((e) => !e.archived).length;
-  const tested = (g, where) => (!state.official ? all(g, where) : some(g) ? `${count(some(g), "engine")} on official weights${where || ""}` : `${all(g, where)}, none on official weights`);
-  // A model or hardware size nobody has run on official weights goes back to any weights.
-  const move = (g) => ({ model: g.model, tier: g.tier, official: Boolean(state.official && some(g)) });
+  const tested = (g, where) => state.qualified ? `${g.qualified.filter((e) => !e.archived).length} qualified${where || ""}` : (!state.official ? all(g, where) : some(g) ? `${count(some(g), "engine")} on official weights${where || ""}` : `${all(g, where)}, none on official weights`);
+  // Keep the selected category even when it has no entries.
+  const move = (g) => ({ model: g.model, tier: g.tier, official: state.official });
   if (kind === "weights") {
     const g = nearest(board, state.model, state.tier);
     return [
-      option("Any weights", `Includes quants and modified builds. ${all(g)}`, !state.official, 0, { official: false }),
-      option("Official weights", `The model maker’s own release, unmodified. ${some(g) ? `${count(some(g), "engine")} tested` : "No current entries. Shows the closest quants"}`, state.official, 0, { official: true }),
+      option("Qualified", "Full features and verified quality checks", Boolean(state.qualified), 0, { qualified: true, official: false }),
+      option("All engines", `Includes quants and modified builds. ${all(g)}`, !state.official && !state.qualified, 0, { qualified: false, official: false }),
+      option("Official weights", `The model maker’s own release, unmodified. ${some(g) ? `${count(some(g), "engine")} tested` : "No current entries. See alternatives on the board"}`, state.official, 0, { qualified: false, official: true }),
     ];
   }
   if (kind === "use") return Object.entries(USES).map(([use, u]) => option(u.label[0].toUpperCase() + u.label.slice(1), u.note, use === state.use, 0, { use }));
